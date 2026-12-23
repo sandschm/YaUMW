@@ -1,0 +1,28 @@
+[package]
+name = "yaumw-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+md-5 = "0.11"
+quick-xml = "0.43"
+# Uses the encryption of Windows instead of bringing its own.
+reqwest = { version = "0.13", default-features = false, features = ["blocking", "form", "gzip", "json", "native-tls", "query"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.11"
+thiserror = "2"
+toml = "1"
+url = "2"
+windows-registry = "0.101"
+yaumw-windows = { path = "../yaumw-windows" }
+[dev-dependencies]
+tempfile = "3"
+

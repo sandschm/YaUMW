@@ -1,0 +1,195 @@
+//! Connects the parts of the core library for this PC.
+
+use std::env;
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use anyhow::Context;
+use directories::{BaseDirs, UserDirs};
+use yaumw_core::account::epic::EpicClient;
+use yaumw_core::account::gog::GogClient;
+use yaumw_core::account::{Service, Session};
+use yaumw_core::check::{Report, SourceKind, UpdateChecker};
+use yaumw_core::download::{Downloader, HttpSource};
+use yaumw_core::fetch::{GogFiles, UpdateFetcher, WingetFiles};
+use yaumw_core::history::History;
+use yaumw_core::http::{HttpFetcher, TextFetcher};
+use yaumw_core::i18n::Language;
+use yaumw_core::install::{
+    GogInstaller, LauncherHandover, SystemOpener, UpdateInstaller, WingetInstaller,
+};
+use yaumw_core::inventory;
+use yaumw_core::secrets::CredentialStore;
+use yaumw_core::settings::Settings;
+use yaumw_core::sources::{
+    ComponentSource, EpicSource, GogSource, SignedInLibrary, SteamSource, StoreSource,
+    ToolboxSource, UbisoftSource, WingetSource,
+};
+use yaumw_core::tr;
+use yaumw_core::winget::{PackageManager, SystemPackageManager};
+
+const FOLDER: &str = "YaUMW";
+const EPIC_MANIFESTS: &str = r"Epic\EpicGamesLauncher\Data\Manifests";
+const TOOLBOX: &str = r"JetBrains\Toolbox";
+/// Addresses and pages on which the launchers show their updates.
+const STORE_UPDATES: &str = "ms-windows-store://downloadsandupdates";
+const STEAM_DOWNLOADS: &str = "steam://open/downloads";
+const EPIC_LAUNCHER: &str = "com.epicgames.launcher://";
+
+/// Everything that checks and downloads have in common.
+pub struct Environment {
+    manager: Arc<dyn PackageManager>,
+    fetcher: Arc<dyn TextFetcher>,
+}
+
+impl Environment {
+    pub fn load() -> anyhow::Result<Self> {
+        Ok(Self {
+            manager: Arc::new(SystemPackageManager),
+            fetcher: Arc::new(HttpFetcher::new()?),
+        })
+    }
+
+    /// Games are still checked if winget or the store do not work.
+    pub fn check(&self) -> anyhow::Result<Report> {
+        let mut warnings = Vec::new();
+        let store = StoreSource::of_this_pc()
+            .map_err(|error| warnings.push(format!("{}: {error}", SourceKind::Store)))
+            .ok();
+        let packages = inventory::scan(self.manager.as_ref()).unwrap_or_else(|error| {
+            warnings.push(format!("{}: {error}", SourceKind::Winget));
+            Vec::new()
+        });
+        let mut report = self.checker(store)?.run(&packages);
+        report.warnings.splice(0..0, warnings);
+        Ok(report)
+    }
+
+    /// The order of the app sources decides who is responsible for a program.
+    fn checker(&self, store: Option<StoreSource>) -> anyhow::Result<UpdateChecker> {
+        let toolbox = local_folder()?.join(TOOLBOX).join("state.json");
+        let library = SignedInLibrary::new(EpicClient::new()?, session(Service::Epic)?);
+        let mut checker = UpdateChecker::default()
+            .with_apps(ToolboxSource::new(&toolbox))
+            .with_apps(ComponentSource)
+            // What the catalog of winget contains can be updated right here,
+            // even if it came from the store.
+            .with_apps(WingetSource)
+            .with_launcher(SteamSource::of_this_pc())
+            .with_launcher(GogSource::of_this_pc(self.fetcher.clone()))
+            .with_launcher(UbisoftSource::of_this_pc());
+        if let Some(store) = store {
+            checker = checker.with_apps(store);
+        }
+        if let Some(shared) = env::var_os("ProgramData") {
+            let manifests = PathBuf::from(shared).join(EPIC_MANIFESTS);
+            checker = checker.with_launcher(EpicSource::new(&manifests, library));
+        }
+        Ok(checker)
+    }
+
+    pub fn update_fetcher(&self, directory: PathBuf) -> anyhow::Result<UpdateFetcher> {
+        let winget = WingetFiles::new(self.manager.clone(), &directory);
+        Ok(gog_fetcher(directory)?.with(winget))
+    }
+
+    pub fn update_installer(&self) -> anyhow::Result<UpdateInstaller> {
+        let winget = self.winget_installer()?;
+        let launcher =
+            |kind, target: &str| LauncherHandover::new(kind, target.to_owned(), SystemOpener);
+        let toolbox = local_folder()?
+            .join(TOOLBOX)
+            .join(r"bin\jetbrains-toolbox.exe");
+        Ok(UpdateInstaller::default()
+            .with(SourceKind::Winget, winget.clone())
+            .with(SourceKind::Component, winget)
+            .with(SourceKind::Gog, GogInstaller::new(SystemOpener))
+            .with(
+                SourceKind::Store,
+                launcher(SourceKind::Store, STORE_UPDATES),
+            )
+            .with(
+                SourceKind::Steam,
+                launcher(SourceKind::Steam, STEAM_DOWNLOADS),
+            )
+            .with(SourceKind::Epic, launcher(SourceKind::Epic, EPIC_LAUNCHER))
+            .with(
+                SourceKind::JetBrainsToolbox,
+                launcher(SourceKind::JetBrainsToolbox, &toolbox.to_string_lossy()),
+            ))
+    }
+
+    pub fn winget_installer(&self) -> anyhow::Result<WingetInstaller> {
+        Ok(WingetInstaller::new(self.manager.clone(), history()?))
+    }
+}
+
+pub fn history() -> anyhow::Result<History> {
+    Ok(History::new(settings_folder()?.join("history.jsonl")))
+}
+
+/// A fetcher that only knows GOG.
+pub fn gog_fetcher(directory: PathBuf) -> anyhow::Result<UpdateFetcher> {
+    let downloader = Downloader::new(HttpSource::new()?, directory);
+    let files = GogFiles::new(GogClient::new()?, session(Service::Gog)?, downloader);
+    Ok(UpdateFetcher::default().with(files))
+}
+
+/// Each service has one entry in the Credential Manager.
+pub fn session(service: Service) -> anyhow::Result<Arc<Session>> {
+    let store = CredentialStore::new(format!("YaUMW {service}"));
+    Ok(Arc::new(match service {
+        Service::Gog => Session::new(GogClient::new()?, store),
+        Service::Epic => Session::new(EpicClient::new()?, store),
+    }))
+}
+
+pub fn settings() -> anyhow::Result<Settings> {
+    Ok(Settings::load(&settings_file()?)?)
+}
+
+/// Keeps all other settings, which may have been changed elsewhere.
+pub fn change_settings(change: impl FnOnce(&mut Settings)) -> anyhow::Result<Settings> {
+    let mut settings = settings()?;
+    change(&mut settings);
+    settings.save(&settings_file()?)?;
+    Ok(settings)
+}
+
+pub fn system_language() -> Language {
+    sys_locale::get_locale()
+        .as_deref()
+        .map_or_else(Language::default, Language::from_tag)
+}
+
+fn settings_file() -> anyhow::Result<PathBuf> {
+    Ok(settings_folder()?.join("settings.toml"))
+}
+
+fn settings_folder() -> anyhow::Result<PathBuf> {
+    Ok(base_directories()?.config_dir().join(FOLDER))
+}
+
+fn local_folder() -> anyhow::Result<PathBuf> {
+    Ok(base_directories()?.data_local_dir().to_owned())
+}
+
+/// The folder from the settings, or `YaUMW` in the downloads of the user.
+pub fn download_directory() -> anyhow::Result<PathBuf> {
+    if let Some(directory) = settings()?.download_directory {
+        return Ok(directory);
+    }
+    let directories = UserDirs::new()
+        .with_context(|| tr!("Home folder not found", "Benutzerordner nicht gefunden"))?;
+    let downloads = directories.download_dir().with_context(|| {
+        tr!(
+            "Downloads folder not found",
+            "Download-Ordner nicht gefunden"
+        )
+    })?;
+    Ok(downloads.join(FOLDER))
+}
+
+fn base_directories() -> anyhow::Result<BaseDirs> {
+    BaseDirs::new().with_context(|| tr!("Home folder not found", "Benutzerordner nicht gefunden"))
+}

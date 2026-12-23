@@ -1,0 +1,43 @@
+[package]
+name = "yaumw"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+default-run = "YaUMW"
+
+[lints]
+workspace = true
+
+# Windows decides for each program whether it gets a console. So the window and
+# the command line are two programs that share everything else.
+[lib]
+name = "yaumw_app"
+
+[[bin]]
+name = "YaUMW"
+path = "src/bin/window.rs"
+
+[[bin]]
+name = "yaumw-cli"
+path = "src/bin/cli.rs"
+
+[dependencies]
+anyhow = "1"
+clap = { version = "4", features = ["derive"] }
+directories = "6"
+eframe = { version = "0.38", default-features = false, features = ["accesskit", "default_fonts", "glow"] }
+rfd = "0.18"
+serde_json = "1"
+sys-locale = "0.3"
+tempfile = "3"
+winit = "0.30"
+wry = "0.58"
+yaumw-core = { path = "../yaumw-core" }
+
+[build-dependencies]
+winresource = "0.1"
+
+[dev-dependencies]
+egui_kittest = { version = "0.38", features = ["wgpu"] }

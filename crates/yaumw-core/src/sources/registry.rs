@@ -1,0 +1,23 @@
+//! Reads the registry. Missing keys are normal and mean "not installed".
+
+use windows_registry::{CURRENT_USER, Key, LOCAL_MACHINE};
+
+/// 32-bit launchers end up below this key on every 64-bit system.
+const SOFTWARE_32_BIT: &str = r"SOFTWARE\WOW6432Node";
+
+pub fn user_text(path: &str, name: &str) -> Option<String> {
+    CURRENT_USER.open(path).ok()?.get_string(name).ok()
+}
+
+/// Lists the keys below a key of a 32-bit program.
+pub fn entries(path: &str) -> Vec<(String, Key)> {
+    let Ok(parent) = LOCAL_MACHINE.open(format!(r"{SOFTWARE_32_BIT}\{path}")) else {
+        return Vec::new();
+    };
+    let Ok(names) = parent.keys() else {
+        return Vec::new();
+    };
+    names
+        .filter_map(|name| Some((name.clone(), parent.open(&name).ok()?)))
+        .collect()
+}
