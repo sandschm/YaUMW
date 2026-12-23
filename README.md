@@ -22,11 +22,11 @@ Except for winget, you do **not** need any of these. YaUMW leaves out what is no
 
 ## Installation
 
-Run `YaUMW-<version>-x64-Setup.exe`. It installs YaUMW for your user account only, so it needs no administrator rights. A newer version can be installed over an older one. Uninstalling leaves your settings and the history in `%APPDATA%\YaUMW`.
+Download `YaUMW-<version>-x64-Setup.exe` from the [releases page](https://github.com/sandschm/YaUMW/releases) and run it. It installs YaUMW for your user account only, so it needs no administrator rights. A newer version can be installed over an older one. Uninstalling leaves your settings and the history in `%APPDATA%\YaUMW`.
 
-If you prefer not to install anything, unpack `YaUMW-<version>-x64.zip` and start `YaUMW.exe`. Keep the files together: without `Microsoft.Management.Deployment.winmd` YaUMW cannot talk to winget.
+If you prefer not to install anything, [build the archive yourself](#building-it-yourself), unpack it and start `YaUMW.exe`. Keep the files together: without `Microsoft.Management.Deployment.winmd` YaUMW cannot talk to winget.
 
-There is no release to download yet, so for now you have to [build both yourself](#building-it-yourself). Neither the installer nor the programs are signed. Microsoft Defender SmartScreen may therefore warn about a downloaded copy (*More info → Run anyway*). **Smart App Control** blocks unsigned programs without a way around it. YaUMW does not start while it is on.
+Neither the installer nor the programs are signed. Microsoft Defender SmartScreen may therefore warn about a downloaded copy (*More info → Run anyway*). **Smart App Control** blocks unsigned programs without a way around it. YaUMW does not start while it is on.
 
 YaUMW needs a 64-bit Windows 11 with a current *App Installer* (winget). It has not been tested on Windows 10.
 
