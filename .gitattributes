@@ -4,3 +4,4 @@
 *.ico binary
 *.winmd binary
 crates/yaumw-windows/src/winget/bindings.rs linguist-generated=true
+*.iss text eol=crlf

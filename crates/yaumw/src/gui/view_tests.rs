@@ -359,7 +359,10 @@ fn busy_model() -> Model {
     let mut model = realistic_model();
     let entries: Vec<CheckEntry> = model.selected().map(|item| item.entry.clone()).collect();
     model.start(&entries);
-    let done = yaumw_core::install::InstallOutcome::Installed;
+    let done = yaumw_core::install::InstallOutcome::Installed {
+        version: Some("26.00".to_owned()),
+        hint: None,
+    };
     let success = super::model::Success::Installed(done);
     model.apply(Event::Finished(entries[0].clone(), Ok(success)));
     let error = "Firefox is still running".to_owned();
@@ -368,7 +371,11 @@ fn busy_model() -> Model {
         received: 31 << 20,
         total: Some(49 << 20),
     };
-    let step = Step::Downloading(progress);
-    model.apply(Event::Step(entries[2].clone(), step));
+    let hint = "The installer reports success, but Windows still shows version 1.0".to_owned();
+    let unconfirmed = yaumw_core::install::InstallOutcome::Unconfirmed { hint };
+    let result = Ok(super::model::Success::Installed(unconfirmed));
+    model.apply(Event::Finished(entries[2].clone(), result));
+    model.apply(Event::Step(entries[3].clone(), Step::Verifying));
+    model.apply(Event::Step(entries[4].clone(), Step::Downloading(progress)));
     model
 }

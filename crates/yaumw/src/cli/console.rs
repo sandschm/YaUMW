@@ -36,7 +36,10 @@ impl Observer for Console {
     fn step(&mut self, step: Step) {
         match step {
             Step::Downloading(progress) => self.display.update(progress),
-            Step::Installing => self.display.installing(),
+            Step::Installing => self
+                .display
+                .show_now(tr!("Installing …", "Wird installiert …")),
+            Step::Verifying => self.display.show_now(tr!("Verifying …", "Wird geprüft …")),
         }
     }
 
@@ -85,8 +88,10 @@ impl ProgressDisplay {
         });
     }
 
-    fn installing(&mut self) {
-        self.show(|| tr!("Installing …", "Wird installiert …"));
+    /// Unlike numbers, a new phase must not be skipped.
+    fn show_now(&mut self, text: String) {
+        self.last = None;
+        self.show(|| text);
     }
 
     fn show(&mut self, text: impl FnOnce() -> String) {

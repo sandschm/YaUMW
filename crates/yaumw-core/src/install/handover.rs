@@ -9,11 +9,14 @@ use yaumw_windows::shell;
 use super::{InstallError, InstallOutcome, Installer, Step};
 use crate::check::{CheckEntry, SourceKind};
 use crate::fetch::FetchedFile;
+use crate::sources::GogState;
 use crate::tr;
 
 /// Opens files and addresses like a double click.
 pub trait Opener: Send + Sync {
     fn open(&self, target: &OsStr) -> io::Result<()>;
+    /// Starts a program and waits until it has ended.
+    fn run(&self, program: &OsStr) -> io::Result<()>;
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -22,6 +25,10 @@ pub struct SystemOpener;
 impl Opener for SystemOpener {
     fn open(&self, target: &OsStr) -> io::Result<()> {
         shell::open(target).map_err(|error| io::Error::other(error.message()))
+    }
+
+    fn run(&self, program: &OsStr) -> io::Result<()> {
+        shell::run(program).map_err(|error| io::Error::other(error.message()))
     }
 }
 
@@ -73,11 +80,18 @@ impl Installer for LauncherHandover {
 }
 
 /// Starts the installer of a game. It asks the user where to install to.
-pub struct GogInstaller(Box<dyn Opener>);
+pub struct GogInstaller {
+    opener: Box<dyn Opener>,
+    state: fn(&str) -> GogState,
+}
 
 impl GogInstaller {
-    pub fn new(opener: impl Opener + 'static) -> Self {
-        Self(Box::new(opener))
+    /// `state` looks up what is installed of a game.
+    pub fn new(opener: impl Opener + 'static, state: fn(&str) -> GogState) -> Self {
+        Self {
+            opener: Box::new(opener),
+            state,
+        }
     }
 }
 
@@ -92,9 +106,9 @@ impl Installer for GogInstaller {
 
     fn install(
         &self,
-        _: &CheckEntry,
+        entry: &CheckEntry,
         files: &[FetchedFile],
-        _: &mut dyn FnMut(Step),
+        on_step: &mut dyn FnMut(Step),
     ) -> Result<InstallOutcome, InstallError> {
         let program = files
             .iter()
@@ -106,12 +120,24 @@ impl Installer for GogInstaller {
                     "Der Download enthält keinen Installer"
                 ))
             })?;
-        self.0.open(program.as_os_str())?;
-        Ok(InstallOutcome::HandedOver {
-            hint: tr!(
-                "Please finish in the installer of the game",
-                "Bitte im Installer des Spiels abschließen"
-            ),
+        let package = entry.package.as_deref().unwrap_or_default();
+        let before = (self.state)(package);
+        on_step(Step::Installing);
+        self.opener.run(program.as_os_str())?;
+        on_step(Step::Verifying);
+        let after = (self.state)(package);
+        Ok(if after == before {
+            InstallOutcome::Unconfirmed {
+                hint: tr!(
+                    "The installer was closed without a new version",
+                    "Der Installer wurde ohne neue Version beendet"
+                ),
+            }
+        } else {
+            InstallOutcome::Installed {
+                version: after.version,
+                hint: None,
+            }
         })
     }
 }
@@ -124,6 +150,7 @@ fn is_program(path: &Path) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::{AtomicU32, Ordering};
     use std::sync::{Arc, Mutex};
 
     use super::super::testing::entry;
@@ -138,6 +165,9 @@ mod tests {
             let target = target.to_string_lossy().into_owned();
             self.0.lock().unwrap().push(target);
             Ok(())
+        }
+        fn run(&self, program: &OsStr) -> io::Result<()> {
+            self.open(program)
         }
     }
 
@@ -157,13 +187,13 @@ mod tests {
     #[test]
     fn only_the_program_of_a_game_is_started() {
         let opener = RecordingOpener::default();
-        let installer = GogInstaller::new(opener.clone());
+        let installer = GogInstaller::new(opener.clone(), |_| GogState::default());
         let file = |name: &str| FetchedFile {
             path: name.into(),
             proof: Proof::Checksum,
         };
         let entry = entry(SourceKind::Gog, "1/en");
-        installer
+        let outcome = installer
             .install(
                 &entry,
                 &[file("setup-1.bin"), file("setup.EXE")],
@@ -171,7 +201,37 @@ mod tests {
             )
             .unwrap();
         assert_eq!(*opener.0.lock().unwrap(), ["setup.EXE"]);
+        // The user has closed the installer.
+        assert!(matches!(outcome, InstallOutcome::Unconfirmed { .. }));
         let result = installer.install(&entry, &[file("setup-1.bin")], &mut |_| {});
         assert!(matches!(result, Err(InstallError::NotPossible(_))));
+    }
+
+    #[test]
+    fn games_count_as_installed_once_they_have_changed() {
+        static QUESTIONS: AtomicU32 = AtomicU32::new(0);
+        let state = |package: &str| {
+            assert_eq!(package, "1/en");
+            let version = QUESTIONS.fetch_add(1, Ordering::Relaxed) + 1;
+            GogState {
+                build: None,
+                version: Some(version.to_string()),
+            }
+        };
+        let installer = GogInstaller::new(RecordingOpener::default(), state);
+        let file = FetchedFile {
+            path: "setup.exe".into(),
+            proof: Proof::Checksum,
+        };
+        let mut steps = Vec::new();
+        let outcome = installer
+            .install(&entry(SourceKind::Gog, "1/en"), &[file], &mut |step| {
+                steps.push(step);
+            })
+            .unwrap();
+        assert_eq!(steps, [Step::Installing, Step::Verifying]);
+        let version = Some("2".to_owned());
+        let hint = None;
+        assert_eq!(outcome, InstallOutcome::Installed { version, hint });
     }
 }

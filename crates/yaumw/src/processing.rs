@@ -185,7 +185,10 @@ mod tests {
             _: &mut dyn FnMut(Step),
         ) -> Result<InstallOutcome, InstallError> {
             self.0.set(self.0.get() + 1);
-            Ok(InstallOutcome::Installed)
+            Ok(InstallOutcome::Installed {
+                version: None,
+                hint: None,
+            })
         }
     }
 

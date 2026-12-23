@@ -318,6 +318,10 @@ fn state(ui: &mut Ui, item: &Item) {
             ui.spinner();
             ui.label(tr!("Installing …", "Wird installiert …"));
         }
+        ItemState::Running(Some(Step::Verifying)) => {
+            ui.spinner();
+            ui.label(tr!("Verifying …", "Wird geprüft …"));
+        }
         ItemState::Running(Some(Step::Downloading(progress))) => match progress.total {
             Some(total) => {
                 #[expect(clippy::cast_precision_loss, reason = "only a rough display")]
@@ -340,6 +344,7 @@ fn state(ui: &mut Ui, item: &Item) {
             }
         },
         ItemState::Done(text) => coloured(ui, text, style::success(theme)),
+        ItemState::Unconfirmed(text) => coloured(ui, text, style::warning(theme)),
         ItemState::Failed(text) => coloured(ui, text, style::error(theme)),
         ItemState::Untouched => match &item.entry.status {
             UpdateStatus::Outdated { major: true, .. } => {

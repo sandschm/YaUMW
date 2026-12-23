@@ -30,15 +30,16 @@ pub enum InstallError {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum InstallOutcome {
-    Installed,
-    /// The update is in place, but something is left to know about it.
-    InstalledWithHint {
-        hint: String,
+    /// Windows shows the new version.
+    Installed {
+        version: Option<String>,
+        /// Something is left to know about it.
+        hint: Option<String>,
     },
+    /// The installer has finished, but Windows does not show the new version.
+    Unconfirmed { hint: String },
     /// The user has to finish the update in another program.
-    HandedOver {
-        hint: String,
-    },
+    HandedOver { hint: String },
 }
 
 /// What an installation is doing right now.
@@ -46,6 +47,8 @@ pub enum InstallOutcome {
 pub enum Step {
     Downloading(Progress),
     Installing,
+    /// Asks Windows which version is there now.
+    Verifying,
 }
 
 pub trait Installer {

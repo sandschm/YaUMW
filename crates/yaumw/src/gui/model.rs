@@ -90,6 +90,8 @@ pub enum ItemState {
     Waiting,
     Running(Option<Step>),
     Done(String),
+    /// The installer has finished without a visible result.
+    Unconfirmed(String),
     Failed(String),
 }
 
@@ -287,18 +289,17 @@ impl Model {
             *done += 1;
         }
         let state = match &result {
+            Ok(Success::Installed(InstallOutcome::Unconfirmed { hint })) => {
+                ItemState::Unconfirmed(tr!("Not confirmed. {hint}", "Nicht bestätigt. {hint}"))
+            }
             Ok(success) => ItemState::Done(describe(success)),
             Err(error) => ItemState::Failed(error.clone()),
         };
-        if let ItemState::Done(text) | ItemState::Failed(text) = &state {
+        if let ItemState::Done(text) | ItemState::Unconfirmed(text) | ItemState::Failed(text) =
+            &state
+        {
             self.add_log(format!("{}: {text}", entry.name));
         }
-        let is_installed = matches!(
-            result,
-            Ok(Success::Installed(
-                InstallOutcome::Installed | InstallOutcome::InstalledWithHint { .. }
-            ))
-        );
         let Some(item) = self.items.iter_mut().find(|item| item.entry == *entry) else {
             return;
         };
@@ -306,8 +307,8 @@ impl Model {
         if result.is_ok() {
             item.is_selected = false;
         }
-        if is_installed && let UpdateStatus::Outdated { latest, .. } = &item.entry.status {
-            item.entry.installed.clone_from(latest);
+        if let Ok(Success::Installed(InstallOutcome::Installed { version, .. })) = result {
+            item.entry.installed = version;
             item.entry.status = UpdateStatus::UpToDate;
         }
     }
@@ -328,11 +329,16 @@ impl Model {
 fn describe(success: &Success) -> String {
     match success {
         Success::Downloaded => tr!("Downloaded and verified", "Geladen und geprüft"),
-        Success::Installed(InstallOutcome::Installed) => tr!("Installed", "Installiert"),
-        Success::Installed(InstallOutcome::InstalledWithHint { hint }) => {
-            tr!("Installed. {hint}", "Installiert. {hint}")
+        Success::Installed(InstallOutcome::Installed { hint, .. }) => {
+            let text = tr!("Installed and verified", "Installiert und geprüft");
+            match hint {
+                Some(hint) => format!("{text}. {hint}"),
+                None => text,
+            }
         }
-        Success::Installed(InstallOutcome::HandedOver { hint }) => hint.clone(),
+        Success::Installed(
+            InstallOutcome::Unconfirmed { hint } | InstallOutcome::HandedOver { hint },
+        ) => hint.clone(),
     }
 }
 
@@ -408,7 +414,10 @@ pub mod tests {
         model.start(std::slice::from_ref(&vlc));
         assert_eq!(model.items[0].state, ItemState::Waiting);
         model.apply(Event::Started(vlc.clone()));
-        let outcome = InstallOutcome::Installed;
+        let outcome = InstallOutcome::Installed {
+            version: Some("3.0.24".to_owned()),
+            hint: None,
+        };
         model.apply(Event::Finished(vlc, Ok(Success::Installed(outcome))));
         model.apply(Event::Idle);
         assert!(model.is_idle());
@@ -416,6 +425,21 @@ pub mod tests {
         assert_eq!(model.items[0].entry.installed.as_deref(), Some("3.0.24"));
         assert!(model.visible(SourceKind::Winget).contains(&0));
         assert_eq!(selected(&model), [".NET Runtime"]);
+    }
+
+    #[test]
+    fn unconfirmed_items_stay_outdated_but_are_not_tried_again() {
+        let mut model = checked_model();
+        let vlc = model.items[0].entry.clone();
+        model.start(std::slice::from_ref(&vlc));
+        let hint = "Windows still shows version 1.0".to_owned();
+        let outcome = InstallOutcome::Unconfirmed { hint };
+        model.apply(Event::Finished(vlc, Ok(Success::Installed(outcome))));
+        model.apply(Event::Idle);
+        let item = &model.items[0];
+        assert!(matches!(&item.state, ItemState::Unconfirmed(text) if text.contains("1.0")));
+        assert!(item.is_outdated() && !item.is_selected);
+        assert_eq!(item.entry.installed.as_deref(), Some("1.0"));
     }
 
     #[test]

@@ -11,7 +11,7 @@ mod ubisoft;
 
 pub use catalog::{ComponentSource, WingetSource};
 pub use epic::{EpicLibrary, EpicSource, SignedInLibrary};
-pub use gog::GogSource;
+pub use gog::{GogSource, GogState, installed_game};
 pub use steam::SteamSource;
 pub use store::{StoreSource, StoreUpdates, SystemStore};
 pub use toolbox::ToolboxSource;

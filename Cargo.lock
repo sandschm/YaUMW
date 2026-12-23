@@ -5811,7 +5811,7 @@ checksum = "e450f9b2ed1dff33c94c12589a87338689467b9c4f5d8a5710bd09a847d2c8a7"
 
 [[package]]
 name = "yaumw"
-version = "0.99.0"
+version = "0.99.1"
 dependencies = [
  "anyhow",
  "clap",
@@ -5830,7 +5830,7 @@ dependencies = [
 
 [[package]]
 name = "yaumw-core"
-version = "0.99.0"
+version = "0.99.1"
 dependencies = [
  "chrono",
  "md-5",
@@ -5849,7 +5849,7 @@ dependencies = [
 
 [[package]]
 name = "yaumw-windows"
-version = "0.99.0"
+version = "0.99.1"
 dependencies = [
  "tempfile",
  "thiserror 2.0.24",

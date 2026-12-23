@@ -207,15 +207,27 @@ impl Background {
         let outcome =
             processing::restore(&installer, &SystemRunningPrograms, change, &mut observer)?;
         let version = change.previous().unwrap_or("-");
-        let mut text = tr!(
-            "{} {version} is installed again",
-            "{} {version} ist wieder installiert",
-            change.name
-        );
-        if let InstallOutcome::InstalledWithHint { hint } = outcome {
-            text = format!("{text}. {hint}");
-        }
-        self.notify(text);
+        let name = &change.name;
+        let (text, hint) = match outcome {
+            InstallOutcome::Installed { hint, .. } => (
+                tr!(
+                    "{name} {version} is installed again",
+                    "{name} {version} ist wieder installiert"
+                ),
+                hint,
+            ),
+            InstallOutcome::Unconfirmed { hint } | InstallOutcome::HandedOver { hint } => (
+                tr!(
+                    "{name} {version} is not confirmed",
+                    "{name} {version} ist nicht bestätigt"
+                ),
+                Some(hint),
+            ),
+        };
+        self.notify(match hint {
+            Some(hint) => format!("{text}. {hint}"),
+            None => text,
+        });
         Ok(())
     }
 

@@ -23,7 +23,7 @@ use yaumw_core::secrets::CredentialStore;
 use yaumw_core::settings::Settings;
 use yaumw_core::sources::{
     ComponentSource, EpicSource, GogSource, SignedInLibrary, SteamSource, StoreSource,
-    ToolboxSource, UbisoftSource, WingetSource,
+    ToolboxSource, UbisoftSource, WingetSource, installed_game,
 };
 use yaumw_core::tr;
 use yaumw_core::winget::{PackageManager, SystemPackageManager};
@@ -103,7 +103,10 @@ impl Environment {
         Ok(UpdateInstaller::default()
             .with(SourceKind::Winget, winget.clone())
             .with(SourceKind::Component, winget)
-            .with(SourceKind::Gog, GogInstaller::new(SystemOpener))
+            .with(
+                SourceKind::Gog,
+                GogInstaller::new(SystemOpener, installed_game),
+            )
             .with(
                 SourceKind::Store,
                 launcher(SourceKind::Store, STORE_UPDATES),

@@ -58,7 +58,12 @@ pub fn install(selection: &Selection, yes: bool) -> anyhow::Result<()> {
         let result = processor.install(entry, &mut console);
         console.finish();
         match result {
-            Ok(outcome) => print_outcome(&outcome),
+            Ok(outcome) => {
+                print_outcome(&outcome);
+                if matches!(outcome, InstallOutcome::Unconfirmed { .. }) {
+                    problems += 1;
+                }
+            }
             Err(error) => {
                 println!(
                     "{}",
@@ -70,8 +75,8 @@ pub fn install(selection: &Selection, yes: bool) -> anyhow::Result<()> {
     }
     if problems > 0 {
         bail!(tr!(
-            "{problems} of {} updates not installed",
-            "{problems} von {} Updates nicht installiert",
+            "{problems} of {} updates not installed or not confirmed",
+            "{problems} von {} Updates nicht installiert oder nicht bestätigt",
             entries.len()
         ));
     }
@@ -131,7 +136,15 @@ pub fn restore(name: &str, yes: bool) -> anyhow::Result<()> {
     let installer = Environment::load()?.winget_installer()?;
     let outcome = restore_version(&installer, &SystemRunningPrograms, change, &mut console);
     console.finish();
-    print_outcome(&outcome?);
+    let outcome = outcome?;
+    print_outcome(&outcome);
+    if matches!(outcome, InstallOutcome::Unconfirmed { .. }) {
+        bail!(tr!(
+            "{} was not restored for certain",
+            "{} wurde nicht nachweislich zurückgeholt",
+            change.name
+        ));
+    }
     Ok(())
 }
 
@@ -150,13 +163,22 @@ fn announce(entry: &CheckEntry) -> bool {
 
 fn print_outcome(outcome: &InstallOutcome) {
     match outcome {
-        InstallOutcome::Installed => println!("{}", tr!("  Installed", "  Installiert")),
-        InstallOutcome::InstalledWithHint { hint } => println!(
+        InstallOutcome::Installed { version, hint } => {
+            let version = version.as_deref().unwrap_or("-");
+            println!(
+                "{}",
+                tr!(
+                    "  Installed and verified: Windows shows version {version}",
+                    "  Installiert und geprüft: Windows zeigt Version {version}"
+                )
+            );
+            if let Some(hint) = hint {
+                println!("  {hint}");
+            }
+        }
+        InstallOutcome::Unconfirmed { hint } => println!(
             "{}",
-            tr!(
-                "  Installed. Note: {hint}",
-                "  Installiert. Hinweis: {hint}"
-            )
+            tr!("  Not confirmed: {hint}", "  Nicht bestätigt: {hint}")
         ),
         InstallOutcome::HandedOver { hint } => println!("  {hint}"),
     }

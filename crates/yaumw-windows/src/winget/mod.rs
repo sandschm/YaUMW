@@ -141,6 +141,11 @@ impl Winget {
             .collect()
     }
 
+    /// Looks a single program up again, e.g. after an installation.
+    pub fn find(&self, id: &str) -> Result<Package, WingetError> {
+        describe(&self.package(id)?)
+    }
+
     pub fn upgrade(
         &self,
         id: &str,

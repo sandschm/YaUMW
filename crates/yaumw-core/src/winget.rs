@@ -35,6 +35,8 @@ impl From<WingetError> for PackageError {
 
 pub trait PackageManager: Send + Sync {
     fn installed(&self) -> Result<Vec<Package>, PackageError>;
+    /// Looks a single program up again.
+    fn find(&self, id: &str) -> Result<Package, PackageError>;
     fn upgrade(
         &self,
         id: &str,
@@ -62,6 +64,10 @@ pub struct SystemPackageManager;
 impl PackageManager for SystemPackageManager {
     fn installed(&self) -> Result<Vec<Package>, PackageError> {
         Ok(Winget::connect()?.installed()?)
+    }
+
+    fn find(&self, id: &str) -> Result<Package, PackageError> {
+        Ok(Winget::connect()?.find(id)?)
     }
 
     fn upgrade(
@@ -200,11 +206,23 @@ pub(crate) mod testing {
         pub calls: Mutex<Vec<String>>,
         pub failure: Option<&'static str>,
         pub needs_restart: bool,
+        /// What the programs claim to be after an installation, if it is not
+        /// what was asked for.
+        pub result: Option<&'static str>,
+        /// The installed version changes only after some questions.
+        pub delay: Mutex<u32>,
+        pub version: Mutex<Option<String>>,
     }
 
     pub const OLD_VERSION: &str = "1.0";
+    const NEW_VERSION: &str = "2.0";
 
     impl FakeManager {
+        fn install(&self, version: &str) {
+            let version = self.result.unwrap_or(version).to_owned();
+            *self.version.lock().unwrap() = Some(version);
+        }
+
         fn record(&self, call: String) -> Result<Installed, PackageError> {
             if let Ok(mut calls) = self.calls.lock() {
                 calls.push(call);
@@ -223,6 +241,23 @@ pub(crate) mod testing {
             Ok(Vec::new())
         }
 
+        fn find(&self, id: &str) -> Result<Package, PackageError> {
+            let mut delay = self.delay.lock().unwrap();
+            let version = self.version.lock().unwrap().clone();
+            let installed = match version {
+                Some(version) if *delay == 0 => version,
+                _ => OLD_VERSION.to_owned(),
+            };
+            *delay = delay.saturating_sub(1);
+            Ok(Package {
+                id: id.to_owned(),
+                is_update_available: installed != NEW_VERSION,
+                installed: Some(installed),
+                latest: Some(NEW_VERSION.to_owned()),
+                ..Package::default()
+            })
+        }
+
         fn upgrade(
             &self,
             id: &str,
@@ -233,6 +268,7 @@ pub(crate) mod testing {
                 total: Some(10),
                 is_installing: false,
             });
+            self.install(NEW_VERSION);
             self.record(format!("upgrade {id}"))
         }
 
@@ -242,6 +278,7 @@ pub(crate) mod testing {
             version: &str,
             _: &mut dyn FnMut(WingetProgress),
         ) -> Result<Installed, PackageError> {
+            self.install(version);
             self.record(format!("install {id} {version}"))
         }
 

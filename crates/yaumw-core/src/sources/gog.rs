@@ -36,23 +36,7 @@ impl GogSource {
     }
 
     pub fn of_this_pc(fetcher: Arc<dyn TextFetcher>) -> Self {
-        let games = registry::entries(GAMES)
-            .into_iter()
-            .filter(|(_, key)| {
-                // Extensions name the game they belong to.
-                key.get_string("dependsOn")
-                    .map_or(true, |game| game.is_empty())
-            })
-            .filter_map(|(id, key)| {
-                Some(GogGame {
-                    name: key.get_string("gameName").ok()?,
-                    folder: key.get_string("path").ok()?.into(),
-                    version: key.get_string("ver").ok(),
-                    id,
-                })
-            })
-            .collect();
-        Self::new(games, fetcher)
+        Self::new(games(), fetcher)
     }
 
     fn status(&self, game: &GogGame) -> Result<UpdateStatus, CheckError> {
@@ -78,6 +62,43 @@ impl GogSource {
             None => UpdateStatus::unknown(Reason::GogWithoutBuild),
         })
     }
+}
+
+/// The games that their installers have registered.
+fn games() -> Vec<GogGame> {
+    registry::entries(GAMES)
+        .into_iter()
+        .filter(|(_, key)| {
+            // Extensions name the game they belong to.
+            key.get_string("dependsOn")
+                .map_or(true, |game| game.is_empty())
+        })
+        .filter_map(|(id, key)| {
+            Some(GogGame {
+                name: key.get_string("gameName").ok()?,
+                folder: key.get_string("path").ok()?.into(),
+                version: key.get_string("ver").ok(),
+                id,
+            })
+        })
+        .collect()
+}
+
+/// Tells whether an installer has changed a game.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct GogState {
+    pub build: Option<String>,
+    pub version: Option<String>,
+}
+
+/// `package` is the number of the game, maybe followed by a language.
+pub fn installed_game(package: &str) -> GogState {
+    let id = package.split('/').next().unwrap_or(package);
+    let game = games().into_iter().find(|game| game.id == id);
+    game.map_or_else(GogState::default, |game| GogState {
+        build: info(&game).and_then(|info| info.build_id),
+        version: game.version,
+    })
 }
 
 #[derive(Default, Deserialize)]
