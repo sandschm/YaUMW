@@ -159,7 +159,7 @@ impl Installer for WingetInstaller {
         false
     }
 
-    fn needs_closed_program(&self) -> bool {
+    fn needs_closed_program(&self, _: &CheckEntry) -> bool {
         true
     }
 

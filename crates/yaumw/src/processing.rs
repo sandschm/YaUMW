@@ -72,7 +72,7 @@ impl<R: RunningPrograms> Processor<R> {
         } else {
             Vec::new()
         };
-        if installer.needs_closed_program()
+        if installer.needs_closed_program(entry)
             && let Some(folder) = entry.path.as_deref().and_then(program_folder)
         {
             close_program(&self.programs, &entry.name, folder, observer)?;
@@ -175,7 +175,7 @@ mod tests {
         fn needs_files(&self) -> bool {
             false
         }
-        fn needs_closed_program(&self) -> bool {
+        fn needs_closed_program(&self, _: &CheckEntry) -> bool {
             true
         }
         fn install(

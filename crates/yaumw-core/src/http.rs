@@ -2,6 +2,7 @@
 
 use std::time::Duration;
 
+use reqwest::StatusCode;
 use reqwest::blocking::Client;
 use thiserror::Error;
 
@@ -13,6 +14,13 @@ const USER_AGENT: &str = concat!("yaumw/", env!("CARGO_PKG_VERSION"));
 #[derive(Debug, Error)]
 #[error("{}", tr!("Request failed: {}", "Abfrage fehlgeschlagen: {}", .0))]
 pub struct HttpError(#[from] reqwest::Error);
+
+impl HttpError {
+    /// Whether the server answers but does not have what was asked for.
+    pub fn is_missing(&self) -> bool {
+        self.0.status() == Some(StatusCode::NOT_FOUND)
+    }
+}
 
 pub trait TextFetcher: Send + Sync {
     fn fetch(&self, url: &str) -> Result<String, HttpError>;

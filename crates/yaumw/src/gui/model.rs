@@ -5,6 +5,7 @@ use std::path::PathBuf;
 
 use yaumw_core::account::Service;
 use yaumw_core::check::{CheckEntry, Report, SourceKind, UpdateStatus};
+use yaumw_core::github::Repositories;
 use yaumw_core::history::Change;
 use yaumw_core::i18n::Language;
 use yaumw_core::install::{InstallOutcome, Step};
@@ -13,8 +14,9 @@ use yaumw_core::settings::{Settings, Theme};
 use yaumw_core::tr;
 
 /// Groups in the order in which they are shown.
-pub const GROUPS: [SourceKind; 10] = [
+pub const GROUPS: [SourceKind; 11] = [
     SourceKind::Winget,
+    SourceKind::GitHub,
     SourceKind::Store,
     SourceKind::Steam,
     SourceKind::Epic,
@@ -53,6 +55,8 @@ pub enum Action {
     ChooseFolder,
     AddProgramFolder,
     RemoveProgramFolder(PathBuf),
+    /// Where a program comes from on GitHub. Without a repository it is forgotten.
+    SetRepository(String, Option<String>),
     /// `None` follows the system.
     SetLanguage(Option<Language>),
     SetTheme(Theme),
@@ -143,6 +147,14 @@ pub fn opens_other_program(source: SourceKind) -> bool {
     )
 }
 
+/// Asks where a program comes from on GitHub.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RepositoryQuestion {
+    pub program: String,
+    pub text: String,
+    pub is_assigned: bool,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Activity {
     #[default]
@@ -178,6 +190,7 @@ pub struct Model {
     pub asks_for_installation: bool,
     pub wants_search_focus: bool,
     pub asks_for_restore: Option<Change>,
+    pub repository_question: Option<RepositoryQuestion>,
     pub shows_about: bool,
 }
 
@@ -195,6 +208,15 @@ impl Model {
     /// Whether the check that somebody has asked for can start now.
     pub fn take_wanted_check(&mut self) -> bool {
         self.is_idle() && std::mem::take(&mut self.wants_check)
+    }
+
+    pub fn ask_for_repository(&mut self, program: &str) {
+        let repositories = Repositories::new(&self.settings.github);
+        self.repository_question = Some(RepositoryQuestion {
+            program: program.to_owned(),
+            text: repositories.of(program).unwrap_or_default().to_owned(),
+            is_assigned: repositories.chosen(program).is_some(),
+        });
     }
 
     /// A sign-in is only of use to those who have games from there.

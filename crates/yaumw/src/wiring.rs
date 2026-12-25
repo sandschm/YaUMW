@@ -11,13 +11,14 @@ use yaumw_core::account::gog::GogClient;
 use yaumw_core::account::{Service, Session};
 use yaumw_core::check::{CheckEntry, Report, SourceKind, UpdateChecker};
 use yaumw_core::download::{Downloader, HttpSource};
-use yaumw_core::fetch::{GogFiles, UpdateFetcher, WingetFiles};
+use yaumw_core::fetch::{GitHubFiles, GogFiles, UpdateFetcher, WingetFiles};
+use yaumw_core::github::Repositories;
 use yaumw_core::history::History;
 use yaumw_core::http::{HttpFetcher, TextFetcher};
 use yaumw_core::i18n::Language;
 use yaumw_core::install::{
-    FolderHandover, GogInstaller, LauncherHandover, SystemOpener, UpdateInstaller, WingetInstaller,
-    program_folder,
+    FolderHandover, GitHubInstaller, GogInstaller, LauncherHandover, SystemOpener, UpdateInstaller,
+    WingetInstaller, program_folder,
 };
 use yaumw_core::inventory;
 use yaumw_core::journal::Journal;
@@ -25,8 +26,8 @@ use yaumw_core::portable::PortableSource;
 use yaumw_core::secrets::CredentialStore;
 use yaumw_core::settings::Settings;
 use yaumw_core::sources::{
-    ComponentSource, EpicSource, GogSource, SignedInLibrary, SteamSource, StoreSource,
-    ToolboxSource, UbisoftSource, WingetSource, installed_game,
+    ComponentSource, EpicSource, GitHubSource, GogSource, SignedInLibrary, SteamSource,
+    StoreSource, ToolboxSource, UbisoftSource, WingetSource, installed_game,
 };
 use yaumw_core::tr;
 use yaumw_core::winget::{PackageManager, SystemPackageManager};
@@ -73,7 +74,10 @@ impl Environment {
     fn checker(&self, store: Option<StoreSource>) -> anyhow::Result<UpdateChecker> {
         let toolbox = local_folder()?.join(TOOLBOX).join("state.json");
         let library = SignedInLibrary::new(EpicClient::new()?, session(Service::Epic)?);
+        let repositories = Repositories::new(&settings()?.github);
         let mut checker = UpdateChecker::default()
+            // What the user has assigned counts more than any other source.
+            .with_apps(GitHubSource::new(repositories, self.fetcher.clone()))
             .with_apps(ToolboxSource::new(&toolbox))
             .with_apps(ComponentSource)
             // What the catalog of winget contains can be updated right here,
@@ -98,7 +102,12 @@ impl Environment {
 
     pub fn update_fetcher(&self, directory: PathBuf) -> anyhow::Result<UpdateFetcher> {
         let winget = WingetFiles::new(self.manager.clone(), &directory);
-        Ok(gog_fetcher(directory)?.with(winget))
+        let github = GitHubFiles::new(
+            Repositories::new(&settings()?.github),
+            self.fetcher.clone(),
+            Downloader::new(HttpSource::new()?, &directory),
+        );
+        Ok(gog_fetcher(directory)?.with(winget).with(github))
     }
 
     pub fn update_installer(&self) -> anyhow::Result<UpdateInstaller> {
@@ -115,6 +124,7 @@ impl Environment {
                 SourceKind::Gog,
                 GogInstaller::new(SystemOpener, installed_game),
             )
+            .with(SourceKind::GitHub, GitHubInstaller::default())
             .with(SourceKind::Folder, FolderHandover::new(SystemOpener))
             .with(
                 SourceKind::Store,

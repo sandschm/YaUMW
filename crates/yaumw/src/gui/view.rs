@@ -7,6 +7,7 @@ use eframe::egui::{
 };
 use yaumw_core::account::Service;
 use yaumw_core::check::{CheckEntry, SourceKind, UpdateStatus};
+use yaumw_core::github;
 use yaumw_core::history::Change;
 use yaumw_core::i18n::Language;
 use yaumw_core::install::Step;
@@ -14,7 +15,8 @@ use yaumw_core::settings::Theme;
 use yaumw_core::tr;
 
 use super::model::{
-    Action, Activity, GROUPS, Item, ItemState, Mode, Model, Page, opens_other_program,
+    Action, Activity, GROUPS, Item, ItemState, Mode, Model, Page, RepositoryQuestion,
+    opens_other_program,
 };
 use super::{menu, style};
 
@@ -224,8 +226,18 @@ fn group(
             });
         })
         .body(|ui| {
+            let mut wanted = None;
             for index in items {
-                row(ui, &mut model.items[*index], is_idle);
+                // Programs with another source need none from GitHub.
+                let can_assign = model.page == Page::Software
+                    && matches!(source, SourceKind::None | SourceKind::GitHub)
+                    && !model.is_working();
+                if row(ui, &mut model.items[*index], is_idle, can_assign) {
+                    wanted = Some(model.items[*index].entry.name.clone());
+                }
+            }
+            if let Some(program) = wanted {
+                model.ask_for_repository(&program);
             }
         });
     ui.add_space(4.0);
@@ -256,7 +268,8 @@ fn group_title(source: SourceKind) -> String {
     }
 }
 
-fn row(ui: &mut Ui, item: &mut Item, is_idle: bool) {
+/// Returns whether the user wants to choose a repository.
+fn row(ui: &mut Ui, item: &mut Item, is_idle: bool, can_assign: bool) -> bool {
     ui.horizontal(|ui| {
         ui.set_min_height(ROW_HEIGHT);
         ui.style_mut().wrap_mode = Some(TextWrapMode::Truncate);
@@ -274,8 +287,23 @@ fn row(ui: &mut Ui, item: &mut Item, is_idle: bool) {
             }
         });
         column(ui, VERSION_WIDTH, |ui| versions(ui, item));
-        state(ui, item);
-    });
+        if !can_assign {
+            state(ui, item);
+            return false;
+        }
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            let response = ui.add(Button::new("GitHub …").small());
+            response.widget_info(|| {
+                let name = &item.entry.name;
+                let label = tr!("{name}: Choose repository", "{name}: Repository wählen");
+                egui::WidgetInfo::labeled(egui::Role::Button, true, label)
+            });
+            ui.with_layout(Layout::left_to_right(Align::Center), |ui| state(ui, item));
+            response.clicked()
+        })
+        .inner
+    })
+    .inner
 }
 
 fn column(ui: &mut Ui, width: f32, add_contents: impl FnOnce(&mut Ui)) {
@@ -714,6 +742,17 @@ fn dialogs(ui: &mut Ui, model: &mut Model, actions: &mut Vec<Action>) {
             "winget lädt die Installer, vergleicht sie mit den Prüfsummen in seinem Katalog \
              und startet sie. Windows fragt dabei vielleicht nach deiner Erlaubnis."
         );
+        if entries
+            .iter()
+            .any(|entry| entry.source == SourceKind::GitHub)
+        {
+            text += &tr!(
+                "\n\nInstallers from GitHub are compared with the checksums there. Some of them \
+                 open a window in which you have to continue.",
+                "\n\nInstaller von GitHub werden mit den Prüfsummen dort verglichen. Manche öffnen \
+                 ein Fenster, in dem du weitermachen musst."
+            );
+        }
         if major > 0 {
             text += &tr!(
                 "\n\nThis includes new major versions ({major}). They may require a new \
@@ -769,9 +808,60 @@ fn dialogs(ui: &mut Ui, model: &mut Model, actions: &mut Vec<Action>) {
             None => {}
         }
     }
+    if let Some(question) = model.repository_question.take() {
+        model.repository_question = repository_dialog(ui, question, actions);
+    }
     if model.shows_about {
         about(ui, model);
     }
+}
+
+/// Returns the question as long as it is open.
+fn repository_dialog(
+    ui: &Ui,
+    mut question: RepositoryQuestion,
+    actions: &mut Vec<Action>,
+) -> Option<RepositoryQuestion> {
+    let program = question.program.clone();
+    let title = tr!("{program} on GitHub", "{program} auf GitHub");
+    let text = tr!(
+        "YaUMW then looks for updates in the public releases of this repository and starts its \
+         installers. Only enter repositories that you trust.",
+        "YaUMW sucht dann in den öffentlichen Releases dieses Repositories nach Updates und \
+         startet dessen Installer. Trage nur Repositories ein, denen du vertraust."
+    );
+    let is_open = modal(ui, &title, &text, |ui| {
+        let input = TextEdit::singleline(&mut question.text)
+            .hint_text(tr!("owner/name or address", "Besitzer/Name oder Adresse"))
+            .desired_width(f32::INFINITY);
+        let input = ui.add(input);
+        if ui.memory(|memory| memory.focused().is_none()) {
+            input.request_focus();
+        }
+        ui.add_space(14.0);
+        let repository = github::parse_repository(&question.text);
+        let is_pressed = |key| ui.input(|input| input.key_pressed(key));
+        let is_confirmed = repository.is_some() && is_pressed(Key::Enter);
+        let is_cancelled = is_pressed(Key::Escape);
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            let save = ui.add_enabled_ui(repository.is_some(), |ui| {
+                primary_button(ui, &tr!("Save", "Speichern")).clicked()
+            });
+            if save.inner || is_confirmed {
+                actions.push(Action::SetRepository(program.clone(), repository));
+                return false;
+            }
+            let remove = tr!("Remove assignment", "Zuordnung entfernen");
+            let is_closed = ui.button(tr!("Cancel", "Abbrechen")).clicked() || is_cancelled;
+            if question.is_assigned && ui.button(remove).clicked() {
+                actions.push(Action::SetRepository(program.clone(), None));
+                return false;
+            }
+            !is_closed
+        })
+        .inner
+    });
+    is_open.then_some(question)
 }
 
 fn about(ui: &Ui, model: &mut Model) {
@@ -801,6 +891,13 @@ fn dialog(ui: &Ui, title: &str, text: &str, yes: &str, no: &str) -> Option<bool>
 }
 
 fn message<T>(ui: &Ui, title: &str, text: &str, add_buttons: impl FnOnce(&mut Ui) -> T) -> T {
+    modal(ui, title, text, |ui| {
+        ui.with_layout(Layout::right_to_left(Align::Center), add_buttons)
+            .inner
+    })
+}
+
+fn modal<T>(ui: &Ui, title: &str, text: &str, add_contents: impl FnOnce(&mut Ui) -> T) -> T {
     let frame = Frame::popup(ui.style()).inner_margin(DIALOG_MARGIN);
     Modal::new(Id::unique(("dialog", title)))
         .frame(frame)
@@ -810,8 +907,7 @@ fn message<T>(ui: &Ui, title: &str, text: &str, add_buttons: impl FnOnce(&mut Ui
             ui.add_space(6.0);
             ui.label(text);
             ui.add_space(14.0);
-            ui.with_layout(Layout::right_to_left(Align::Center), add_buttons)
-                .inner
+            add_contents(ui)
         })
         .inner
 }

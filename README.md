@@ -11,6 +11,7 @@ It is a native app written in Rust, with a window and a command line interface. 
 | Source | Check | Download | Install |
 |---|---|---|---|
 | Apps and components known to winget | yes | yes | through winget |
+| Programs with releases on GitHub | yes | yes | runs the installer of the release |
 | Microsoft Store | yes | no | opens the Microsoft Store |
 | Steam games | yes | no | opens Steam |
 | Epic Games | with an Epic account | no | opens the Epic Games Launcher |
@@ -41,9 +42,11 @@ YaUMW needs a 64-bit Windows 11 with a current *App Installer* (winget). It has 
 - YaUMW remembers which version it has replaced and can install it again, as long as winget still offers it. This is not a backup: settings and data stay as the newer version left them.
 - You sign in to GOG and Epic Games on their own web pages. YaUMW only stores a token in the Windows Credential Manager and never sees your password.
 
+For programs that winget does not know, YaUMW can use the public releases of a repository on GitHub. It knows the repository of RustDesk. For other programs, click *GitHub …* next to the program under *All software* and enter the repository. YaUMW starts only installers that match the checksum on GitHub or have a valid signature. Private repositories are not supported.
+
 Programs that you have only unpacked are unknown to Windows. Add their folder under *Settings → More folders with programs*. YaUMW expects one folder per program inside of it and compares the version in the program file with the catalog of winget. It lists programs that winget does not know, but cannot check them.
 
-To find current versions, YaUMW asks winget, the Microsoft Store, GOG and, after you have signed in, Epic Games. GOG receives the numbers of your installed games. For Steam, YaUMW only reads files on your PC.
+To find current versions, YaUMW asks winget, the Microsoft Store, GitHub, GOG and, after you have signed in, Epic Games. GitHub receives the names of the repositories that belong to your programs. GOG receives the numbers of your installed games. For Steam, YaUMW only reads files on your PC.
 
 ## If something fails
 

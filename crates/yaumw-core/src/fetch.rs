@@ -10,14 +10,17 @@ use yaumw_windows::signature;
 
 use crate::account::gog::{GogClient, Installer};
 use crate::account::{AccountError, Session};
-use crate::check::{CheckEntry, SourceKind, UpdateStatus};
+use crate::check::{CheckEntry, Reason, SourceKind, UpdateStatus};
 use crate::download::{
     ByteSource, DownloadError, DownloadRequest, Downloader, Progress, file_name_of, safe_name,
 };
+use crate::github::{Format, Release, Repositories};
+use crate::http::TextFetcher;
 use crate::tr;
 use crate::winget::{PackageError, PackageManager};
 
 const APPS_FOLDER: &str = "apps";
+const GITHUB_FOLDER: &str = "github";
 const GOG_FOLDER: &str = "gog";
 /// Files that must not be installed end up here.
 const REJECTED_FOLDER: &str = "rejected";
@@ -270,6 +273,78 @@ fn prove(signer: Option<&str>, has_checksum: bool) -> Proof {
         Some(_) => Proof::ForeignSignature,
         None if has_checksum => Proof::Checksum,
         None => Proof::None,
+    }
+}
+
+/// Installers from releases on GitHub.
+pub struct GitHubFiles<S> {
+    repositories: Repositories,
+    fetcher: Arc<dyn TextFetcher>,
+    downloader: Downloader<S>,
+}
+
+impl<S: ByteSource> GitHubFiles<S> {
+    pub fn new(
+        repositories: Repositories,
+        fetcher: Arc<dyn TextFetcher>,
+        downloader: Downloader<S>,
+    ) -> Self {
+        Self {
+            repositories,
+            fetcher,
+            downloader,
+        }
+    }
+}
+
+impl<S: ByteSource> FileSource for GitHubFiles<S> {
+    fn supports(&self, source: SourceKind) -> bool {
+        source == SourceKind::GitHub
+    }
+
+    fn fetch(
+        &self,
+        entry: &CheckEntry,
+        on_progress: &mut dyn FnMut(Progress),
+    ) -> Result<Vec<FetchedFile>, FetchError> {
+        let repository = self.repositories.of(&entry.name).ok_or_else(|| {
+            FetchError::NotAvailable(tr!(
+                "No download is known for {}",
+                "Für {} ist kein Download bekannt",
+                entry.name
+            ))
+        })?;
+        let release = Release::latest(self.fetcher.as_ref(), repository).map_err(|error| {
+            FetchError::NotAvailable(if error.is_missing() {
+                format!("{}: {repository}", Reason::NoGitHubRelease)
+            } else {
+                error.to_string()
+            })
+        })?;
+        let format = Format::of_package(entry.package.as_deref().unwrap_or_default());
+        let asset = release.installer(format).ok_or_else(|| {
+            FetchError::NotAvailable(tr!(
+                "The release contains no installer that fits, see https://github.com/{repository}",
+                "Das Release enthält keinen passenden Installer, siehe \
+                 https://github.com/{repository}"
+            ))
+        })?;
+        let request = DownloadRequest {
+            url: asset.browser_download_url.clone(),
+            file_name: safe_name(&asset.name),
+            folder: GITHUB_FOLDER,
+            checksum: asset.checksum(),
+        };
+        let path = self.downloader.fetch(&request, on_progress)?;
+        mark_as_downloaded(&path);
+        let proof = if request.checksum.is_some() {
+            Proof::Checksum
+        } else if signature::trusted_signer(&path).is_some() {
+            Proof::Signature
+        } else {
+            Proof::None
+        };
+        Ok(vec![FetchedFile { path, proof }])
     }
 }
 

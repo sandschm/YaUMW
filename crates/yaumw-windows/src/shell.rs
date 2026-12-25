@@ -2,7 +2,7 @@
 
 use std::ffi::OsStr;
 
-use windows::Win32::Foundation::{CloseHandle, HANDLE, WAIT_FAILED};
+use windows::Win32::Foundation::{CloseHandle, HANDLE, WAIT_FAILED, WAIT_TIMEOUT};
 use windows::Win32::System::Threading::{GetExitCodeProcess, INFINITE, WaitForSingleObject};
 use windows::Win32::UI::Shell::{
     SEE_MASK_FLAG_NO_UI, SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW,
@@ -13,9 +13,11 @@ use windows::core::{Error, PCWSTR, Result, w};
 
 use crate::text::wide;
 
+const POLL_INTERVAL: u32 = 1000;
+
 /// Installers may ask for administrator rights this way.
 pub fn open(target: impl AsRef<OsStr>) -> Result<()> {
-    match start(target.as_ref(), "", Rights::Same)? {
+    match start(target.as_ref(), "", Rights::Same, true)? {
         // SAFETY: The handle is closed exactly once.
         Some(process) => unsafe { CloseHandle(process) },
         None => Ok(()),
@@ -24,7 +26,7 @@ pub fn open(target: impl AsRef<OsStr>) -> Result<()> {
 
 /// Starts a program like `open` and waits until it has ended.
 pub fn run(program: impl AsRef<OsStr>) -> Result<()> {
-    finish(start(program.as_ref(), "", Rights::Same)?).map(|_| ())
+    finish(start(program.as_ref(), "", Rights::Same, true)?).map(|_| ())
 }
 
 /// Whose rights a program gets.
@@ -38,7 +40,30 @@ pub enum Rights {
 /// Runs a console program and returns its exit code. Its window is only visible
 /// if it has more rights, so that the user sees what they have allowed.
 pub fn run_console(program: impl AsRef<OsStr>, arguments: &str, rights: Rights) -> Result<u32> {
-    finish(start(program.as_ref(), arguments, rights)?)
+    let is_visible = rights == Rights::Administrator;
+    finish(start(program.as_ref(), arguments, rights, is_visible)?)
+}
+
+/// Runs an installer until it has ended or `is_done` says so. Returns its exit
+/// code only if it has ended.
+pub fn run_until(
+    program: impl AsRef<OsStr>,
+    arguments: &str,
+    is_done: &mut dyn FnMut() -> bool,
+) -> Result<Option<u32>> {
+    let Some(process) = start(program.as_ref(), arguments, Rights::Same, true)? else {
+        return Ok(Some(0));
+    };
+    let result = loop {
+        match wait(process, POLL_INTERVAL) {
+            Ok(None) if is_done() => break Ok(None),
+            Ok(None) => {}
+            result => break result,
+        }
+    };
+    // SAFETY: The handle is closed exactly once.
+    unsafe { CloseHandle(process) }?;
+    result
 }
 
 fn finish(process: Option<HANDLE>) -> Result<u32> {
@@ -46,26 +71,37 @@ fn finish(process: Option<HANDLE>) -> Result<u32> {
     let Some(process) = process else {
         return Ok(0);
     };
-    let mut code = 0;
-    // SAFETY: The handle is valid and closed exactly once.
-    unsafe {
-        let result = WaitForSingleObject(process, INFINITE);
-        let error = Error::from_thread();
-        let answer = GetExitCodeProcess(process, &mut code);
-        CloseHandle(process)?;
-        if result == WAIT_FAILED {
-            return Err(error);
-        }
-        answer?;
+    let result = wait(process, INFINITE);
+    // SAFETY: The handle is closed exactly once.
+    unsafe { CloseHandle(process) }?;
+    Ok(result?.unwrap_or_default())
+}
+
+/// Returns the exit code if the process ends in time.
+fn wait(process: HANDLE, milliseconds: u32) -> Result<Option<u32>> {
+    // SAFETY: Callers pass a handle that is still open.
+    let result = unsafe { WaitForSingleObject(process, milliseconds) };
+    if result == WAIT_FAILED {
+        return Err(Error::from_thread());
     }
-    Ok(code)
+    if result == WAIT_TIMEOUT {
+        return Ok(None);
+    }
+    let mut code = 0;
+    // SAFETY: As above, and `code` outlives the call.
+    unsafe { GetExitCodeProcess(process, &mut code) }?;
+    Ok(Some(code))
 }
 
 /// Errors are up to the caller, so Windows must not show a message of its own.
-fn start(target: &OsStr, arguments: &str, rights: Rights) -> Result<Option<HANDLE>> {
+fn start(
+    target: &OsStr,
+    arguments: &str,
+    rights: Rights,
+    is_visible: bool,
+) -> Result<Option<HANDLE>> {
     let target = wide(target);
     let arguments = wide(arguments);
-    let is_visible = arguments.len() == 1 || rights == Rights::Administrator;
     let mut info = SHELLEXECUTEINFOW {
         cbSize: u32::try_from(size_of::<SHELLEXECUTEINFOW>()).unwrap_or_default(),
         fMask: SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI,
@@ -112,5 +148,10 @@ mod tests {
     fn exit_codes_are_passed_on() {
         let code = run_console("cmd.exe", "/c exit 7", Rights::Same).unwrap();
         assert_eq!(code, 7);
+        let code = run_until("cmd.exe", "/c exit 7", &mut || false).unwrap();
+        assert_eq!(code, Some(7));
+        // The program goes on, but nobody waits for it any more.
+        let slow = "/c ping -n 5 127.0.0.1 >nul";
+        assert_eq!(run_until("cmd.exe", slow, &mut || true).unwrap(), None);
     }
 }

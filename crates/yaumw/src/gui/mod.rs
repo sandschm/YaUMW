@@ -14,6 +14,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::anyhow;
 use eframe::egui;
+use yaumw_core::github;
 use yaumw_core::i18n::{self, Language};
 use yaumw_core::install::{Opener, SystemOpener};
 use yaumw_core::settings::Settings;
@@ -131,6 +132,16 @@ impl Window {
             Action::VerifySignIn(service) => self.work_on(Task::VerifySignIn(service)),
             Action::SignOut(service) => self.work_on(Task::SignOut(service)),
             Action::ChooseFolder => self.choose_folder(),
+            Action::SetRepository(program, repository) => {
+                self.change_settings(|settings| {
+                    let is_other = |name: &String| github::key(name) != github::key(&program);
+                    settings.github.retain(|name, _| is_other(name));
+                    if let Some(repository) = repository {
+                        settings.github.insert(program, repository);
+                    }
+                });
+                self.check_again();
+            }
             Action::AddProgramFolder => self.add_program_folder(),
             Action::RemoveProgramFolder(folder) => {
                 self.change_settings(|settings| {

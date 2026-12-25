@@ -58,7 +58,7 @@ impl Installer for LauncherHandover {
         false
     }
 
-    fn needs_closed_program(&self) -> bool {
+    fn needs_closed_program(&self, _: &CheckEntry) -> bool {
         false
     }
 
@@ -98,7 +98,7 @@ impl Installer for FolderHandover {
         true
     }
 
-    fn needs_closed_program(&self) -> bool {
+    fn needs_closed_program(&self, _: &CheckEntry) -> bool {
         false
     }
 
@@ -144,7 +144,7 @@ impl Installer for GogInstaller {
         true
     }
 
-    fn needs_closed_program(&self) -> bool {
+    fn needs_closed_program(&self, _: &CheckEntry) -> bool {
         true
     }
 

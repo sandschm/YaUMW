@@ -18,6 +18,8 @@ use crate::winget::Package;
 #[serde(rename_all = "kebab-case")]
 pub enum SourceKind {
     Winget,
+    #[serde(rename = "github")]
+    GitHub,
     Store,
     Steam,
     Epic,
@@ -35,6 +37,7 @@ impl fmt::Display for SourceKind {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         let text = match self {
             Self::Winget => "winget".to_owned(),
+            Self::GitHub => "GitHub".to_owned(),
             Self::Store => "Microsoft Store".to_owned(),
             Self::Steam => "Steam".to_owned(),
             Self::Epic => "Epic Games".to_owned(),
@@ -76,6 +79,8 @@ pub enum Reason {
     NoSteamBuild,
     GogGameUnreadable,
     GogWithoutBuild,
+    NoGitHubRelease,
+    NotComparable,
 }
 
 impl fmt::Display for Reason {
@@ -102,6 +107,14 @@ impl fmt::Display for Reason {
             Self::NoSteamBuild => tr!(
                 "Steam has no information about it yet",
                 "Steam hat dazu noch keine Angaben"
+            ),
+            Self::NoGitHubRelease => tr!(
+                "No public release found on GitHub",
+                "Kein öffentliches Release auf GitHub gefunden"
+            ),
+            Self::NotComparable => tr!(
+                "The versions cannot be compared",
+                "Die Versionen lassen sich nicht vergleichen"
             ),
             Self::GogGameUnreadable => tr!("Game data not readable", "Spieldaten nicht lesbar"),
             Self::GogWithoutBuild => tr!(

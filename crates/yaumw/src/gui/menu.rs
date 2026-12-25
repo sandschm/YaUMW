@@ -47,6 +47,7 @@ pub fn show(ui: &mut Ui, model: &mut Model, actions: &mut Vec<Action>) {
     let is_blocked = model.close_question.is_some()
         || model.asks_for_installation
         || model.asks_for_restore.is_some()
+        || model.repository_question.is_some()
         || model.shows_about;
     let mut chosen = None;
     MenuBar::new().ui(ui, |ui| {

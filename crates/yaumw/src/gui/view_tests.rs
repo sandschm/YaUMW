@@ -291,6 +291,47 @@ fn folders_can_be_changed_while_the_last_change_is_checked() {
     assert_eq!(scene(working), (0, false));
 }
 
+#[test]
+fn programs_without_a_source_can_get_a_repository() {
+    let mut model = checked_model();
+    model.page = Page::Software;
+    let mut harness = window(model, Theme::Light);
+    // winget takes care of this one.
+    assert!(harness.query_by_label("VLC: Choose repository").is_none());
+    click(&mut harness, "Brave: Choose repository");
+    assert!(harness.query_by_label("Remove assignment").is_none());
+    // Nothing can be saved before there is a repository.
+    click(&mut harness, "Save");
+    assert!(harness.state().actions.is_empty());
+    let question = harness.state_mut().model.repository_question.as_mut();
+    question.unwrap().text = "https://github.com/brave/brave-browser".to_owned();
+    harness.run_steps(4);
+    click(&mut harness, "Save");
+    let expected = Some("brave/brave-browser".to_owned());
+    assert_eq!(
+        harness.state().actions,
+        [Action::SetRepository("Brave".to_owned(), expected)]
+    );
+    assert!(harness.state().model.repository_question.is_none());
+}
+
+#[test]
+fn an_assignment_can_be_removed() {
+    let mut model = checked_model();
+    model.page = Page::Software;
+    model
+        .settings
+        .github
+        .insert("Brave".to_owned(), "a/b".to_owned());
+    let mut harness = window(model, Theme::Light);
+    click(&mut harness, "Brave: Choose repository");
+    click(&mut harness, "Remove assignment");
+    assert_eq!(
+        harness.state().actions,
+        [Action::SetRepository("Brave".to_owned(), None)]
+    );
+}
+
 /// Renders pictures for a look at the design:
 /// `YAUMW_SCREENSHOTS=<folder> cargo test -- --ignored screenshots`
 #[test]
@@ -323,6 +364,18 @@ fn screenshots() {
         change("7-Zip", Some("25.01")),
     ];
     save("history.png", model, Theme::Light);
+    let mut model = realistic_model();
+    model.page = Page::Software;
+    model.search = "a".to_owned();
+    save("github-rows.png", model, Theme::Light);
+    let mut model = realistic_model();
+    model.page = Page::Software;
+    model
+        .settings
+        .github
+        .insert("Brave".to_owned(), "a/b".to_owned());
+    model.ask_for_repository("Brave");
+    save("github.png", model, Theme::Light);
     let mut model = realistic_model();
     model.page = Page::Log;
     model.log = vec![
@@ -363,6 +416,7 @@ fn realistic_model() -> Model {
         app("Notepad++", "8.9", false),
         app("VLC media player", "3.0.24", false),
         app("WinRAR", "8.0", true),
+        entry("RustDesk", SourceKind::GitHub, outdated("1.5.5", false)),
         entry("Git", SourceKind::Winget, UpdateStatus::UpToDate),
         entry("Windows Calculator", SourceKind::Store, newer()),
         entry(

@@ -1,5 +1,6 @@
 //! Settings of the user.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -31,6 +32,9 @@ pub struct Settings {
     /// Where to look for programs that were never installed.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub program_folders: Vec<PathBuf>,
+    /// Repositories on GitHub by the name of the program.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub github: BTreeMap<String, String>,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -76,6 +80,7 @@ mod tests {
             language: Some(Language::German),
             theme: Theme::Dark,
             program_folders: vec![PathBuf::from("C:/opt")],
+            github: BTreeMap::from([("My Tool 1.0".to_owned(), "a/b".to_owned())]),
         };
         settings.save(&file).unwrap();
         assert_eq!(Settings::load(&file).unwrap(), settings);

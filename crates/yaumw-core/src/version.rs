@@ -27,8 +27,46 @@ pub fn is_major_update(installed: Option<&str>, latest: Option<&str>) -> bool {
     }
 }
 
+/// Compares the numbers of two versions. Unlike winget, GitHub does not do that.
+pub fn is_newer(latest: &str, installed: &str) -> Option<bool> {
+    let (mut latest, mut installed) = (numbers(latest)?, numbers(installed)?);
+    // `2.4` and `2.4.0.0` are the same version.
+    let length = latest.len().max(installed.len());
+    latest.resize(length, 0);
+    installed.resize(length, 0);
+    Some(latest > installed)
+}
+
+fn numbers(version: &str) -> Option<Vec<u64>> {
+    let version = version.trim().trim_start_matches(['v', 'V']);
+    let end = version
+        .find(|c: char| !c.is_ascii_digit() && c != '.')
+        .unwrap_or(version.len());
+    let parts = version[..end].trim_end_matches('.').split('.');
+    parts.map(|part| part.parse().ok()).collect()
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn versions_are_compared_by_their_numbers() {
+        for (latest, installed, expected) in [
+            ("2.4.0", "1.0.0", Some(true)),
+            ("1.10", "1.9.5", Some(true)),
+            ("2.4.0", "2.4", Some(false)),
+            ("1.5.5", "1.5.5+73", Some(false)),
+            ("1.4", "1.5", Some(false)),
+            ("nightly", "1.5", None),
+            ("1.5", "", None),
+        ] {
+            assert_eq!(
+                is_newer(latest, installed),
+                expected,
+                "{latest} {installed}"
+            );
+        }
+    }
+
     use super::*;
 
     #[test]

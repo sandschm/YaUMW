@@ -1,5 +1,6 @@
 //! Installs updates, or leads to the program that has to do it.
 
+mod github;
 mod handover;
 mod running;
 mod winget;
@@ -14,6 +15,7 @@ use crate::fetch::FetchedFile;
 use crate::tr;
 use crate::winget::PackageError;
 
+pub use github::GitHubInstaller;
 pub use handover::{FolderHandover, GogInstaller, LauncherHandover, Opener, SystemOpener};
 pub use running::{RunningPrograms, SystemRunningPrograms, program_folder};
 pub use winget::WingetInstaller;
@@ -55,7 +57,7 @@ pub trait Installer {
     /// Whether the files have to be downloaded and verified before.
     fn needs_files(&self) -> bool;
     /// Whether the program must not run during the installation.
-    fn needs_closed_program(&self) -> bool;
+    fn needs_closed_program(&self, entry: &CheckEntry) -> bool;
     fn install(
         &self,
         entry: &CheckEntry,

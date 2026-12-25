@@ -5,6 +5,7 @@ pub mod check;
 pub mod checksum;
 pub mod download;
 pub mod fetch;
+pub mod github;
 pub mod history;
 pub mod http;
 pub mod i18n;
