@@ -1,17 +1,27 @@
 //! What YaUMW needs from the Windows Package Manager.
 
 use std::path::Path;
+use std::thread;
+use std::time::Duration;
 
 use thiserror::Error;
-use yaumw_windows::winget::{Refusal, Winget, WingetError};
+use yaumw_windows::shell::Rights;
+use yaumw_windows::winget::{Phase, Refusal, Winget, WingetError, command};
 
-pub use yaumw_windows::winget::{Installed, Package, Progress as WingetProgress};
+pub use yaumw_windows::winget::{Installed, Offer, Package, Progress as WingetProgress};
 
 use crate::tr;
 
 /// Exit codes that installers and Windows use for a refused permission.
 const CANCELLED: [u32; 3] = [1223, 1602, 0x8007_04C7];
 const OTHER_INSTALLATION: u32 = 1618;
+/// Codes of installers that need more rights but do not ask for them. The last
+/// one comes from packaged apps with a service, such as WSL.
+const RIGHTS_MISSING: [u32; 3] = [740, 0x8007_02E4, 0x8007_3D28];
+
+/// winget is not available for a moment while Windows updates it.
+const ATTEMPTS: u32 = 3;
+const PAUSE: Duration = Duration::from_secs(3);
 
 // From `winget error`.
 const PACKAGE_IN_USE: u32 = 0x8A15_0101;
@@ -49,6 +59,8 @@ pub trait PackageManager: Send + Sync {
         on_progress: &mut dyn FnMut(WingetProgress),
     ) -> Result<Installed, PackageError>;
     fn offers_version(&self, id: &str, version: &str) -> Result<bool, PackageError>;
+    /// Searches the catalogs for a program by its name and the name of its file.
+    fn offers(&self, name: &str, file: &str, version: &str) -> Result<Vec<Offer>, PackageError>;
     fn download(
         &self,
         id: &str,
@@ -63,11 +75,11 @@ pub struct SystemPackageManager;
 
 impl PackageManager for SystemPackageManager {
     fn installed(&self) -> Result<Vec<Package>, PackageError> {
-        Ok(Winget::connect()?.installed()?)
+        Ok(patiently(|| Winget::connect()?.installed())?)
     }
 
     fn find(&self, id: &str) -> Result<Package, PackageError> {
-        Ok(Winget::connect()?.find(id)?)
+        Ok(patiently(|| Winget::connect()?.find(id))?)
     }
 
     fn upgrade(
@@ -75,7 +87,16 @@ impl PackageManager for SystemPackageManager {
         id: &str,
         on_progress: &mut dyn FnMut(WingetProgress),
     ) -> Result<Installed, PackageError> {
-        Ok(Winget::connect()?.upgrade(id, on_progress)?)
+        match patiently(|| Winget::connect()?.upgrade(id, on_progress)) {
+            Err(error) => match way_out(&error) {
+                Some(rights) => {
+                    on_progress(INSTALLING);
+                    command::upgrade(id, rights).map_err(|second| both(&error, &second))
+                }
+                None => Err(error.into()),
+            },
+            result => Ok(result?),
+        }
     }
 
     fn install_version(
@@ -84,11 +105,21 @@ impl PackageManager for SystemPackageManager {
         version: &str,
         on_progress: &mut dyn FnMut(WingetProgress),
     ) -> Result<Installed, PackageError> {
-        Ok(Winget::connect()?.install_version(id, version, on_progress)?)
+        Ok(patiently(|| {
+            Winget::connect()?.install_version(id, version, on_progress)
+        })?)
     }
 
     fn offers_version(&self, id: &str, version: &str) -> Result<bool, PackageError> {
-        Ok(Winget::connect()?.offers_version(id, version)?)
+        Ok(patiently(|| {
+            Winget::connect()?.offers_version(id, version)
+        })?)
+    }
+
+    fn offers(&self, name: &str, file: &str, version: &str) -> Result<Vec<Offer>, PackageError> {
+        Ok(patiently(|| {
+            Winget::connect()?.offers(name, file, version)
+        })?)
     }
 
     fn download(
@@ -97,7 +128,48 @@ impl PackageManager for SystemPackageManager {
         folder: &Path,
         on_progress: &mut dyn FnMut(WingetProgress),
     ) -> Result<(), PackageError> {
-        Ok(Winget::connect()?.download(id, folder, on_progress)?)
+        Ok(patiently(|| {
+            Winget::connect()?.download(id, folder, on_progress)
+        })?)
+    }
+}
+
+/// `winget.exe` tells nothing about its progress.
+const INSTALLING: WingetProgress = WingetProgress {
+    received: 0,
+    total: None,
+    is_installing: true,
+};
+
+fn patiently<T>(mut work: impl FnMut() -> Result<T, WingetError>) -> Result<T, WingetError> {
+    for _ in 1..ATTEMPTS {
+        match work() {
+            Err(error) if error.may_pass() => thread::sleep(PAUSE),
+            result => return result,
+        }
+    }
+    work()
+}
+
+/// If the way out was none, the first problem is the more important one.
+fn both(first: &WingetError, second: &WingetError) -> PackageError {
+    PackageError(match first {
+        WingetError::Windows { .. } => {
+            format!("{}. winget.exe: {}", explain(first), explain(second))
+        }
+        _ => explain(second),
+    })
+}
+
+/// Whether `winget.exe` can do what the programming interface could not.
+fn way_out(error: &WingetError) -> Option<Rights> {
+    match error {
+        WingetError::Refused {
+            reason: Refusal::InstallerFailed(code),
+            ..
+        } if RIGHTS_MISSING.contains(code) => Some(Rights::Administrator),
+        error if error.is_harmless() => Some(Rights::Same),
+        _ => None,
     }
 }
 
@@ -115,10 +187,23 @@ fn explain(error: &WingetError) -> String {
             "winget bietet Version {version} nicht mehr an"
         ),
         WingetError::Refused { reason, code } => explain_refusal(*reason, code.0.cast_unsigned()),
-        WingetError::Windows(error) => tr!(
-            "winget does not work: {error}",
-            "winget funktioniert nicht: {error}"
-        ),
+        WingetError::Windows { phase, error } => {
+            let step = match phase {
+                Phase::Connecting => tr!("connecting", "Verbinden"),
+                Phase::Searching => tr!("searching", "Suchen"),
+                Phase::Preparing => tr!("preparing", "Vorbereiten"),
+                Phase::Starting => tr!("starting", "Starten"),
+                Phase::Running => tr!("installing", "Installieren"),
+            };
+            let code = error.code().0.cast_unsigned();
+            tr!(
+                "winget failed while {step}: {} ({code:#010X}). If this happens again, update or \
+                 repair the App Installer",
+                "winget ist beim {step} gescheitert: {} ({code:#010X}). Passiert das wieder, \
+                 aktualisiere oder repariere den App-Installer",
+                error.message().trim_end_matches('.')
+            )
+        }
     }
 }
 
@@ -132,6 +217,12 @@ fn explain_refusal(reason: Refusal, code: u32) -> String {
     }
     if exit_code == OTHER_INSTALLATION {
         return explain_refusal(Refusal::Other(0), INSTALLATION_IN_PROGRESS);
+    }
+    if RIGHTS_MISSING.contains(&exit_code) || RIGHTS_MISSING.contains(&code) {
+        return tr!(
+            "The installer needs administrator rights",
+            "Der Installer braucht Administratorrechte"
+        );
     }
     match code {
         PACKAGE_IN_USE | FILE_IN_USE | IN_USE_BY_APPLICATION => {
@@ -175,8 +266,9 @@ fn explain_refusal(reason: Refusal, code: u32) -> String {
             "Download fehlgeschlagen oder verändert ({code:#010X})"
         ),
         Refusal::InstallerFailed(exit_code) => tr!(
-            "The installer failed with code {exit_code}",
-            "Der Installer ist mit Code {exit_code} fehlgeschlagen"
+            "The installer failed with code {}",
+            "Der Installer ist mit Code {} fehlgeschlagen",
+            readable(exit_code)
         ),
         Refusal::NoApplicableInstaller => tr!(
             "There is no installer that fits this installation",
@@ -191,6 +283,18 @@ fn explain_refusal(reason: Refusal, code: u32) -> String {
             "winget reports the error {code:#010X}",
             "winget meldet den Fehler {code:#010X}"
         ),
+    }
+}
+
+/// Codes of Windows are known by their hexadecimal form, and Windows can explain
+/// them. All others are up to the installer.
+fn readable(exit_code: u32) -> String {
+    if exit_code < 0x8000_0000 {
+        return exit_code.to_string();
+    }
+    match yaumw_windows::message(exit_code) {
+        Some(text) => format!("{exit_code:#010X} ({text})"),
+        None => format!("{exit_code:#010X}"),
     }
 }
 
@@ -212,6 +316,7 @@ pub(crate) mod testing {
         /// The installed version changes only after some questions.
         pub delay: Mutex<u32>,
         pub version: Mutex<Option<String>>,
+        pub offers: Vec<Offer>,
     }
 
     pub const OLD_VERSION: &str = "1.0";
@@ -286,6 +391,10 @@ pub(crate) mod testing {
             Ok(version == OLD_VERSION)
         }
 
+        fn offers(&self, _: &str, _: &str, _: &str) -> Result<Vec<Offer>, PackageError> {
+            Ok(self.offers.clone())
+        }
+
         fn download(
             &self,
             id: &str,
@@ -325,5 +434,21 @@ mod tests {
         assert!(text.contains("0x8A150001"), "{text}");
         let text = explain_refusal(Refusal::InstallerFailed(1618), 0x8A15_0006);
         assert!(text.contains("already installing"));
+    }
+
+    #[test]
+    fn missing_rights_lead_to_a_question_of_windows() {
+        let refused = |code| WingetError::Refused {
+            reason: Refusal::InstallerFailed(code),
+            code: Default::default(),
+        };
+        // WSL answers like this.
+        assert_eq!(
+            way_out(&refused(2_147_958_056)),
+            Some(Rights::Administrator)
+        );
+        assert_eq!(way_out(&refused(1603)), None);
+        assert_eq!(way_out(&refused(1602)), None);
+        assert_eq!(way_out(&WingetError::NotInstalled), None);
     }
 }

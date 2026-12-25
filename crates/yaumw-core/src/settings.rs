@@ -28,6 +28,9 @@ pub struct Settings {
     /// The language of the system, if the user chose none.
     pub language: Option<Language>,
     pub theme: Theme,
+    /// Where to look for programs that were never installed.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub program_folders: Vec<PathBuf>,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -72,6 +75,7 @@ mod tests {
             download_directory: Some(PathBuf::from("D:/Eigene Dateien/Updates")),
             language: Some(Language::German),
             theme: Theme::Dark,
+            program_folders: vec![PathBuf::from("C:/opt")],
         };
         settings.save(&file).unwrap();
         assert_eq!(Settings::load(&file).unwrap(), settings);

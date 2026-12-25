@@ -79,6 +79,50 @@ impl Installer for LauncherHandover {
     }
 }
 
+/// Shows the download of a program that was never installed. Only the user knows
+/// which files next to it are their own.
+pub struct FolderHandover {
+    opener: Box<dyn Opener>,
+}
+
+impl FolderHandover {
+    pub fn new(opener: impl Opener + 'static) -> Self {
+        Self {
+            opener: Box::new(opener),
+        }
+    }
+}
+
+impl Installer for FolderHandover {
+    fn needs_files(&self) -> bool {
+        true
+    }
+
+    fn needs_closed_program(&self) -> bool {
+        false
+    }
+
+    fn install(
+        &self,
+        entry: &CheckEntry,
+        files: &[FetchedFile],
+        _: &mut dyn FnMut(Step),
+    ) -> Result<InstallOutcome, InstallError> {
+        let folder = |path: &Path| path.parent().map(Path::to_owned).unwrap_or_default();
+        if let Some(file) = files.first() {
+            self.opener.open(folder(&file.path).as_os_str())?;
+        }
+        let place = entry.path.as_deref().map(folder).unwrap_or_default();
+        Ok(InstallOutcome::HandedOver {
+            hint: tr!(
+                "Downloaded. Please replace the program in {} yourself",
+                "Geladen. Bitte ersetze das Programm in {} selbst",
+                place.display()
+            ),
+        })
+    }
+}
+
 /// Starts the installer of a game. It asks the user where to install to.
 pub struct GogInstaller {
     opener: Box<dyn Opener>,
@@ -233,5 +277,24 @@ mod tests {
         let version = Some("2".to_owned());
         let hint = None;
         assert_eq!(outcome, InstallOutcome::Installed { version, hint });
+    }
+
+    #[test]
+    fn own_programs_are_replaced_by_the_user() {
+        let opener = RecordingOpener::default();
+        let mut entry = entry(SourceKind::Folder, "Rufus.Rufus");
+        entry.path = Some(r"C:\opt\rufus\rufus.exe".into());
+        let file = FetchedFile {
+            path: r"D:\Updates\Rufus-5.0\rufus-5.0.exe".into(),
+            proof: Proof::CatalogChecksum,
+        };
+        let outcome = FolderHandover::new(opener.clone())
+            .install(&entry, &[file], &mut |_| {})
+            .unwrap();
+        assert_eq!(*opener.0.lock().unwrap(), [r"D:\Updates\Rufus-5.0"]);
+        let InstallOutcome::HandedOver { hint } = outcome else {
+            panic!("{outcome:?}");
+        };
+        assert!(hint.contains(r"C:\opt\rufus yourself"), "{hint}");
     }
 }

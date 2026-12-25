@@ -14,7 +14,7 @@ use crate::fetch::FetchedFile;
 use crate::tr;
 use crate::winget::PackageError;
 
-pub use handover::{GogInstaller, LauncherHandover, Opener, SystemOpener};
+pub use handover::{FolderHandover, GogInstaller, LauncherHandover, Opener, SystemOpener};
 pub use running::{RunningPrograms, SystemRunningPrograms, program_folder};
 pub use winget::WingetInstaller;
 

@@ -250,6 +250,23 @@ fn language_and_theme_can_be_chosen() {
     );
 }
 
+#[test]
+fn folders_with_programs_are_managed_in_the_settings() {
+    let mut model = checked_model();
+    model.page = Page::Settings;
+    model.settings.program_folders = vec![PathBuf::from("C:\\opt"), PathBuf::from("D:\\Tools")];
+    let mut harness = window(model, Theme::Light);
+    click(&mut harness, "Add …");
+    click(&mut harness, "Remove D:\\Tools");
+    assert_eq!(
+        harness.state().actions,
+        [
+            Action::AddProgramFolder,
+            Action::RemoveProgramFolder(PathBuf::from("D:\\Tools"))
+        ]
+    );
+}
+
 /// Renders pictures for a look at the design:
 /// `YAUMW_SCREENSHOTS=<folder> cargo test -- --ignored screenshots`
 #[test]
@@ -272,6 +289,7 @@ fn screenshots() {
     let mut model = realistic_model();
     model.page = Page::Settings;
     model.download_folder = Path::new("C:\\Users\\example\\Downloads\\YaUMW").to_owned();
+    model.settings.program_folders = vec![PathBuf::from("C:\\opt"), PathBuf::from("D:\\Tools")];
     save("settings.png", model, Theme::Light);
     let mut model = realistic_model();
     model.page = Page::History;
@@ -281,6 +299,15 @@ fn screenshots() {
         change("7-Zip", Some("25.01")),
     ];
     save("history.png", model, Theme::Light);
+    let mut model = realistic_model();
+    model.page = Page::Log;
+    model.log = vec![
+        "2026-12-24 10:26:03  === YaUMW 0.99.2, Windows 26300.1 AMD64, App Installer 1.30.320.0, Microsoft Store 22611.1401.10.0".to_owned(),
+        "2026-12-24 10:26:09  206 programs checked, 24 with an update".to_owned(),
+        "2026-12-24 10:27:40  --- VLC media player".to_owned(),
+        "2026-12-24 10:28:12  VLC media player: Installed and verified".to_owned(),
+    ];
+    save("log.png", model, Theme::Light);
     let mut model = realistic_model();
     model.shows_about = true;
     save("about.png", model, Theme::Dark);

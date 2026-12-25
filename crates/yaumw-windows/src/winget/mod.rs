@@ -12,9 +12,11 @@
 )]
 #[rustfmt::skip]
 mod bindings;
+pub mod command;
 
 use std::path::{Path, PathBuf};
-use std::sync::mpsc;
+use std::sync::mpsc::{self, RecvTimeoutError};
+use std::thread;
 use std::time::Duration;
 
 use thiserror::Error;
@@ -29,7 +31,7 @@ use windows_core::{GUID, HRESULT, HSTRING, Interface, RuntimeType};
 use windows_future::{AsyncOperationProgressHandler, AsyncStatus, IAsyncOperationWithProgress};
 
 use bindings::{
-    CatalogPackage, CompositeSearchBehavior, ConnectResultStatus,
+    CatalogPackage, CompareResult, CompositeSearchBehavior, ConnectResultStatus,
     CreateCompositePackageCatalogOptions, DownloadOptions, DownloadResultStatus,
     FindPackagesOptions, FindPackagesResultStatus, InstallOptions, InstallProgress, InstallResult,
     InstallResultStatus, PackageCatalog, PackageDownloadProgress, PackageFieldMatchOption,
@@ -45,9 +47,23 @@ const INSTALL_OPTIONS: GUID = GUID::from_u128(0x1095F097_EB96_453B_B4E6_1613637F
 const DOWNLOAD_OPTIONS: GUID = GUID::from_u128(0x4CBABE76_7322_4BE4_9CEA_2589A80682DC);
 const MATCH_FILTER: GUID = GUID::from_u128(0xD02C9DAF_99DC_429C_B503_4E504E4AB000);
 
+/// The server of winget is gone or does not start. This also happens while Windows
+/// updates it.
+const SERVER_LOST: [u32; 5] = [
+    0x8001_0108,
+    0x8007_06BA,
+    0x8007_06BE,
+    0x8007_0780,
+    0x8008_0005,
+];
+
+/// The connection broke, so winget may have received the order nevertheless.
+const CALL_FAILED: HRESULT = HRESULT(0x8007_06BE_u32.cast_signed());
+
 /// Apps from the store are updated by the store, and searching it requires the
 /// user to agree to its terms.
 const STORE_CATALOG: &str = "msstore";
+const MAX_OFFERS: u32 = 20;
 const POLL_INTERVAL: Duration = Duration::from_millis(100);
 
 /// Why winget did not do what it was asked for.
@@ -63,6 +79,17 @@ pub enum Refusal {
     Other(i32),
 }
 
+/// How far YaUMW has come with winget.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Phase {
+    Connecting,
+    Searching,
+    /// Nothing has been changed up to here.
+    Preparing,
+    Starting,
+    Running,
+}
+
 #[derive(Debug, Error)]
 pub enum WingetError {
     #[error("winget is not installed")]
@@ -73,8 +100,34 @@ pub enum WingetError {
     UnknownVersion(String),
     #[error("refused: {reason:?} ({code})")]
     Refused { reason: Refusal, code: HRESULT },
-    #[error(transparent)]
-    Windows(windows_core::Error),
+    #[error("{phase:?}: {error}")]
+    Windows {
+        phase: Phase,
+        error: windows_core::Error,
+    },
+}
+
+impl WingetError {
+    fn during(self, phase: Phase) -> Self {
+        match self {
+            Self::Windows { error, .. } => Self::Windows { phase, error },
+            other => other,
+        }
+    }
+
+    /// Whether it is safe and useful to try the same again.
+    pub fn may_pass(&self) -> bool {
+        matches!(self, Self::Windows { phase, error }
+            if *phase <= Phase::Preparing
+                && SERVER_LOST.contains(&error.code().0.cast_unsigned()))
+    }
+
+    /// Whether the interface has failed before it could change anything.
+    pub fn is_harmless(&self) -> bool {
+        matches!(self, Self::Windows { phase, error }
+            if *phase <= Phase::Preparing
+                || (*phase == Phase::Starting && error.code() != CALL_FAILED))
+    }
 }
 
 impl From<windows_core::Error> for WingetError {
@@ -82,7 +135,10 @@ impl From<windows_core::Error> for WingetError {
         if error.code() == REGDB_E_CLASSNOTREG {
             Self::NotInstalled
         } else {
-            Self::Windows(error)
+            Self::Windows {
+                phase: Phase::Connecting,
+                error,
+            }
         }
     }
 }
@@ -101,6 +157,16 @@ pub struct Package {
     pub location: Option<PathBuf>,
     /// Only for packaged apps, e.g. from the store.
     pub family_name: Option<String>,
+}
+
+/// A program in a catalog that may be the one that was searched for.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Offer {
+    pub id: String,
+    pub name: String,
+    pub publisher: String,
+    pub latest: String,
+    pub is_newer: bool,
 }
 
 /// How far a download or an installation is.
@@ -134,11 +200,16 @@ impl Winget {
 
     /// Lists all installed programs and compares them with the catalogs.
     pub fn installed(&self) -> Result<Vec<Package>, WingetError> {
-        let options: FindPackagesOptions = create(FIND_OPTIONS)?;
-        find(&self.catalog()?, &options)?
+        during(Phase::Searching, || {
+            let options: FindPackagesOptions = create(FIND_OPTIONS)?;
+            find(
+                &self.catalog(CompositeSearchBehavior::LocalCatalogs)?,
+                &options,
+            )?
             .iter()
             .map(describe)
             .collect()
+        })
     }
 
     /// Looks a single program up again, e.g. after an installation.
@@ -152,10 +223,12 @@ impl Winget {
         on_progress: &mut dyn FnMut(Progress),
     ) -> Result<Installed, WingetError> {
         let package = self.package(id)?;
-        let options: InstallOptions = create(INSTALL_OPTIONS)?;
-        options.SetAllowUpgradeToUnknownVersion(true)?;
-        let operation = self.manager.UpgradePackageAsync(&package, &options)?;
-        finish_installation(&operation, on_progress)
+        let options = install_options(|options| options.SetAllowUpgradeToUnknownVersion(true))?;
+        let operation = self
+            .manager
+            .UpgradePackageAsync(&package, &options)
+            .map_err(|error| WingetError::from(error).during(Phase::Starting))?;
+        finish_installation(&operation, on_progress).map_err(|error| error.during(Phase::Running))
     }
 
     /// Installs a particular version over the one that is there.
@@ -167,12 +240,16 @@ impl Winget {
     ) -> Result<Installed, WingetError> {
         let package = self.package(id)?;
         let version = available_version(&package, version)?;
-        let options: InstallOptions = create(INSTALL_OPTIONS)?;
-        options.SetPackageVersionId(&version)?;
-        // Without this winget refuses to go back to an older version.
-        options.SetForce(true)?;
-        let operation = self.manager.InstallPackageAsync(&package, &options)?;
-        finish_installation(&operation, on_progress)
+        let options = install_options(|options| {
+            options.SetPackageVersionId(&version)?;
+            // Without this winget refuses to go back to an older version.
+            options.SetForce(true)
+        })?;
+        let operation = self
+            .manager
+            .InstallPackageAsync(&package, &options)
+            .map_err(|error| WingetError::from(error).during(Phase::Starting))?;
+        finish_installation(&operation, on_progress).map_err(|error| error.during(Phase::Running))
     }
 
     /// Whether the catalog still contains a version.
@@ -192,7 +269,14 @@ impl Winget {
         folder: &Path,
         on_progress: &mut dyn FnMut(Progress),
     ) -> Result<(), WingetError> {
-        let package = self.package(id)?;
+        let package = match self.package(id) {
+            // Programs that winget has not installed are only in its catalogs.
+            Err(WingetError::UnknownPackage(_)) => self.package_from(
+                CompositeSearchBehavior::RemotePackagesFromRemoteCatalogs,
+                id,
+            )?,
+            package => package?,
+        };
         let options: DownloadOptions = create(DOWNLOAD_OPTIONS)?;
         options.SetDownloadDirectory(&HSTRING::from(folder))?;
         let operation = self.manager.DownloadPackageAsync(&package, &options)?;
@@ -218,14 +302,41 @@ impl Winget {
         })
     }
 
+    /// Searches the catalogs for a program that winget has not installed.
+    /// `file` is the name of the program file without its extension.
+    pub fn offers(&self, name: &str, file: &str, version: &str) -> Result<Vec<Offer>, WingetError> {
+        during(Phase::Searching, || {
+            let options: FindPackagesOptions = create(FIND_OPTIONS)?;
+            options.SetResultLimit(MAX_OFFERS)?;
+            // One of these has to fit.
+            let selectors = options.Selectors()?;
+            let option = PackageFieldMatchOption::EqualsCaseInsensitive;
+            for (field, value) in [
+                (PackageMatchField::Name, name),
+                (PackageMatchField::Name, file),
+                (PackageMatchField::Moniker, file),
+            ] {
+                selectors.Append(&filter(field, option, value)?)?;
+            }
+            let catalog =
+                self.catalog(CompositeSearchBehavior::RemotePackagesFromRemoteCatalogs)?;
+            find(&catalog, &options)?
+                .iter()
+                .map(|package| offer(package, version))
+                .collect()
+        })
+    }
+
     /// The installed programs together with all catalogs of the user.
-    fn catalog(&self) -> Result<PackageCatalog, WingetError> {
+    fn catalog(&self, behavior: CompositeSearchBehavior) -> Result<PackageCatalog, WingetError> {
         let options: CreateCompositePackageCatalogOptions = create(COMPOSITE_OPTIONS)?;
-        options.SetCompositeSearchBehavior(CompositeSearchBehavior::LocalCatalogs)?;
+        options.SetCompositeSearchBehavior(behavior)?;
         let catalogs = options.Catalogs()?;
         for catalog in items(&self.manager.GetPackageCatalogs()?)? {
             let info = catalog.Info()?;
-            if info.Name()? != STORE_CATALOG && !info.Explicit()? {
+            // Older versions of winget know no explicit catalogs.
+            let is_explicit = info.Explicit().unwrap_or(false);
+            if info.Name()? != STORE_CATALOG && !is_explicit {
                 catalogs.Append(&catalog)?;
             }
         }
@@ -243,17 +354,56 @@ impl Winget {
     }
 
     fn package(&self, id: &str) -> Result<CatalogPackage, WingetError> {
-        let filter: PackageMatchFilter = create(MATCH_FILTER)?;
-        filter.SetField(PackageMatchField::Id)?;
-        filter.SetOption(PackageFieldMatchOption::Equals)?;
-        filter.SetValue(&HSTRING::from(id))?;
-        let options: FindPackagesOptions = create(FIND_OPTIONS)?;
-        options.Filters()?.Append(&filter)?;
-        find(&self.catalog()?, &options)?
-            .into_iter()
-            .next()
-            .ok_or_else(|| WingetError::UnknownPackage(id.to_owned()))
+        self.package_from(CompositeSearchBehavior::LocalCatalogs, id)
     }
+
+    fn package_from(
+        &self,
+        behavior: CompositeSearchBehavior,
+        id: &str,
+    ) -> Result<CatalogPackage, WingetError> {
+        during(Phase::Searching, || {
+            let options: FindPackagesOptions = create(FIND_OPTIONS)?;
+            let is_exact = PackageFieldMatchOption::Equals;
+            options
+                .Filters()?
+                .Append(&filter(PackageMatchField::Id, is_exact, id)?)?;
+            find(&self.catalog(behavior)?, &options)?
+                .into_iter()
+                .next()
+                .ok_or_else(|| WingetError::UnknownPackage(id.to_owned()))
+        })
+    }
+}
+
+/// Runs a part of the work, so that its errors tell where it has stopped.
+fn during<T>(
+    phase: Phase,
+    work: impl FnOnce() -> Result<T, WingetError>,
+) -> Result<T, WingetError> {
+    work().map_err(|error| error.during(phase))
+}
+
+fn filter(
+    field: PackageMatchField,
+    option: PackageFieldMatchOption,
+    value: &str,
+) -> Result<PackageMatchFilter, WingetError> {
+    let filter: PackageMatchFilter = create(MATCH_FILTER)?;
+    filter.SetField(field)?;
+    filter.SetOption(option)?;
+    filter.SetValue(&HSTRING::from(value))?;
+    Ok(filter)
+}
+
+fn install_options(
+    set: impl FnOnce(&InstallOptions) -> windows_core::Result<()>,
+) -> Result<InstallOptions, WingetError> {
+    during(Phase::Preparing, || {
+        let options: InstallOptions = create(INSTALL_OPTIONS)?;
+        set(&options)?;
+        Ok(options)
+    })
 }
 
 /// The objects live in a process of Windows itself. The usual way to create
@@ -328,6 +478,18 @@ fn describe(package: &CatalogPackage) -> Result<Package, WingetError> {
     })
 }
 
+fn offer(package: &CatalogPackage, version: &str) -> Result<Offer, WingetError> {
+    let latest = package.DefaultInstallVersion()?;
+    let comparison = latest.CompareToVersion(&HSTRING::from(version))?;
+    Ok(Offer {
+        id: package.Id()?.to_string_lossy(),
+        name: package.Name()?.to_string_lossy(),
+        publisher: latest.Publisher()?.to_string_lossy(),
+        latest: latest.Version()?.to_string_lossy(),
+        is_newer: comparison == CompareResult::Greater,
+    })
+}
+
 fn available_version(
     package: &CatalogPackage,
     version: &str,
@@ -386,15 +548,44 @@ where
     P: RuntimeType + for<'a> Type<Ref<'a> = P> + Send + 'static,
 {
     let (sender, receiver) = mpsc::channel();
-    operation.SetProgress(&AsyncOperationProgressHandler::new(move |_, progress| {
+    // The work goes on without anybody watching, so this is no reason to stop.
+    let _ = operation.SetProgress(&AsyncOperationProgressHandler::new(move |_, progress| {
         // Fails only after the operation has finished.
         let _ = sender.send(progress);
         Ok(())
-    }))?;
+    }));
     while operation.Status()? == AsyncStatus::Started {
-        if let Ok(progress) = receiver.recv_timeout(POLL_INTERVAL) {
-            on_progress(progress);
+        match receiver.recv_timeout(POLL_INTERVAL) {
+            Ok(progress) => on_progress(progress),
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => thread::sleep(POLL_INTERVAL),
         }
     }
     Ok(operation.GetResults()?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn error(phase: Phase, code: u32) -> WingetError {
+        let error = windows_core::Error::from_hresult(HRESULT(code.cast_signed()));
+        WingetError::from(error).during(phase)
+    }
+
+    #[test]
+    fn nothing_is_repeated_that_may_have_changed_something() {
+        const DENIED: u32 = 0x8007_0005;
+        for (error, may_pass, is_harmless) in [
+            (error(Phase::Connecting, 0x8007_06BA), true, true),
+            (error(Phase::Connecting, DENIED), false, true),
+            (error(Phase::Starting, DENIED), false, true),
+            (error(Phase::Starting, 0x8007_06BE), false, false),
+            (error(Phase::Running, 0x8007_06BA), false, false),
+            (WingetError::NotInstalled, false, false),
+        ] {
+            let result = (error.may_pass(), error.is_harmless());
+            assert_eq!(result, (may_pass, is_harmless), "{error}");
+        }
+    }
 }

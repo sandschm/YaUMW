@@ -17,6 +17,7 @@ use eframe::egui;
 use yaumw_core::i18n::{self, Language};
 use yaumw_core::install::{Opener, SystemOpener};
 use yaumw_core::settings::Settings;
+use yaumw_core::system;
 use yaumw_core::tr;
 
 use crate::wiring;
@@ -84,6 +85,16 @@ impl Window {
             Err(error) => window.model.apply(Event::Notice(error.to_string())),
         }
         style::set_theme(context, window.model.settings.theme);
+        match wiring::journal() {
+            Ok(journal) => window.model.open_journal(journal),
+            Err(error) => window.model.apply(Event::Notice(error.to_string())),
+        }
+        // Problems on other PCs can only be understood with these versions.
+        let version = env!("CARGO_PKG_VERSION");
+        let system = system::describe();
+        window
+            .model
+            .apply(Event::Log(format!("=== YaUMW {version}, {system}")));
         window.refresh_folder();
         // Checking changes nothing, so it can start right away.
         window.perform(Action::Check);
@@ -120,6 +131,13 @@ impl Window {
             Action::VerifySignIn(service) => self.work_on(Task::VerifySignIn(service)),
             Action::SignOut(service) => self.work_on(Task::SignOut(service)),
             Action::ChooseFolder => self.choose_folder(),
+            Action::AddProgramFolder => self.add_program_folder(),
+            Action::RemoveProgramFolder(folder) => {
+                self.change_settings(|settings| {
+                    settings.program_folders.retain(|other| *other != folder);
+                });
+                self.perform(Action::Check);
+            }
             Action::SetLanguage(language) => self.set_language(language),
             Action::SetTheme(theme) => {
                 self.change_settings(|settings| settings.theme = theme);
@@ -175,6 +193,20 @@ impl Window {
         };
         self.change_settings(|settings| settings.download_directory = Some(folder));
         self.refresh_folder();
+    }
+
+    fn add_program_folder(&mut self) {
+        let Some(folder) = rfd::FileDialog::new()
+            .set_title(tr!("Folder with programs", "Ordner mit Programmen"))
+            .pick_folder()
+        else {
+            return;
+        };
+        if self.model.settings.program_folders.contains(&folder) {
+            return;
+        }
+        self.change_settings(|settings| settings.program_folders.push(folder));
+        self.perform(Action::Check);
     }
 
     /// The first attempt to close waits for the current update.

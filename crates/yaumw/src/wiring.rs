@@ -1,7 +1,7 @@
 //! Connects the parts of the core library for this PC.
 
 use std::env;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use anyhow::Context;
@@ -9,16 +9,19 @@ use directories::{BaseDirs, UserDirs};
 use yaumw_core::account::epic::EpicClient;
 use yaumw_core::account::gog::GogClient;
 use yaumw_core::account::{Service, Session};
-use yaumw_core::check::{Report, SourceKind, UpdateChecker};
+use yaumw_core::check::{CheckEntry, Report, SourceKind, UpdateChecker};
 use yaumw_core::download::{Downloader, HttpSource};
 use yaumw_core::fetch::{GogFiles, UpdateFetcher, WingetFiles};
 use yaumw_core::history::History;
 use yaumw_core::http::{HttpFetcher, TextFetcher};
 use yaumw_core::i18n::Language;
 use yaumw_core::install::{
-    GogInstaller, LauncherHandover, SystemOpener, UpdateInstaller, WingetInstaller,
+    FolderHandover, GogInstaller, LauncherHandover, SystemOpener, UpdateInstaller, WingetInstaller,
+    program_folder,
 };
 use yaumw_core::inventory;
+use yaumw_core::journal::Journal;
+use yaumw_core::portable::PortableSource;
 use yaumw_core::secrets::CredentialStore;
 use yaumw_core::settings::Settings;
 use yaumw_core::sources::{
@@ -62,6 +65,7 @@ impl Environment {
         });
         let mut report = self.checker(store)?.run(&packages);
         report.warnings.splice(0..0, warnings);
+        without_known_programs(&mut report.entries);
         Ok(report)
     }
 
@@ -78,6 +82,10 @@ impl Environment {
             .with_launcher(SteamSource::of_this_pc())
             .with_launcher(GogSource::of_this_pc(self.fetcher.clone()))
             .with_launcher(UbisoftSource::of_this_pc());
+        let folders = settings()?.program_folders;
+        if !folders.is_empty() {
+            checker = checker.with_launcher(PortableSource::new(folders, self.manager.clone()));
+        }
         if let Some(store) = store {
             checker = checker.with_apps(store);
         }
@@ -107,6 +115,7 @@ impl Environment {
                 SourceKind::Gog,
                 GogInstaller::new(SystemOpener, installed_game),
             )
+            .with(SourceKind::Folder, FolderHandover::new(SystemOpener))
             .with(
                 SourceKind::Store,
                 launcher(SourceKind::Store, STORE_UPDATES),
@@ -125,6 +134,27 @@ impl Environment {
     pub fn winget_installer(&self) -> anyhow::Result<WingetInstaller> {
         Ok(WingetInstaller::new(self.manager.clone(), history()?))
     }
+}
+
+/// The chosen folders may also contain what a launcher or winget takes care of.
+fn without_known_programs(entries: &mut Vec<CheckEntry>) {
+    let known: Vec<PathBuf> = entries
+        .iter()
+        .filter(|entry| entry.source != SourceKind::Folder)
+        .filter_map(|entry| program_folder(entry.path.as_deref()?).map(Path::to_owned))
+        .collect();
+    entries.retain(|entry| {
+        let is_known = |path: &Path| {
+            known
+                .iter()
+                .any(|folder| inventory::is_inside(path, folder))
+        };
+        entry.source != SourceKind::Folder || !entry.path.as_deref().is_some_and(is_known)
+    });
+}
+
+pub fn journal() -> anyhow::Result<Journal> {
+    Ok(Journal::new(settings_folder()?.join("log.txt")))
 }
 
 pub fn history() -> anyhow::Result<History> {
@@ -195,4 +225,31 @@ pub fn download_directory() -> anyhow::Result<PathBuf> {
 
 fn base_directories() -> anyhow::Result<BaseDirs> {
     BaseDirs::new().with_context(|| tr!("Home folder not found", "Benutzerordner nicht gefunden"))
+}
+
+#[cfg(test)]
+mod tests {
+    use yaumw_core::check::{Reason, UpdateStatus};
+
+    use super::*;
+
+    #[test]
+    fn installed_programs_are_not_listed_twice() {
+        let entry = |source, path: &str| CheckEntry {
+            name: path.to_owned(),
+            source,
+            package: None,
+            path: Some(PathBuf::from(path)),
+            installed: None,
+            status: UpdateStatus::unknown(Reason::NoSource),
+        };
+        let mut entries = vec![
+            entry(SourceKind::Steam, r"D:\Games\Portal 2"),
+            entry(SourceKind::Folder, r"D:\games\Portal 2\portal2.exe"),
+            entry(SourceKind::Folder, r"D:\Games\Other\other.exe"),
+        ];
+        without_known_programs(&mut entries);
+        let names: Vec<_> = entries.iter().map(|entry| entry.name.as_str()).collect();
+        assert_eq!(names, [r"D:\Games\Portal 2", r"D:\Games\Other\other.exe"]);
+    }
 }

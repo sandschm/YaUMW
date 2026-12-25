@@ -8,13 +8,12 @@ use yaumw_core::check::{CheckEntry, Report, SourceKind, UpdateStatus};
 use yaumw_core::history::Change;
 use yaumw_core::i18n::Language;
 use yaumw_core::install::{InstallOutcome, Step};
+use yaumw_core::journal::{self, Journal};
 use yaumw_core::settings::{Settings, Theme};
 use yaumw_core::tr;
 
-const MAX_LOG_LINES: usize = 5000;
-
 /// Groups in the order in which they are shown.
-pub const GROUPS: [SourceKind; 9] = [
+pub const GROUPS: [SourceKind; 10] = [
     SourceKind::Winget,
     SourceKind::Store,
     SourceKind::Steam,
@@ -22,6 +21,7 @@ pub const GROUPS: [SourceKind; 9] = [
     SourceKind::Gog,
     SourceKind::Ubisoft,
     SourceKind::JetBrainsToolbox,
+    SourceKind::Folder,
     SourceKind::Component,
     SourceKind::None,
 ];
@@ -51,6 +51,8 @@ pub enum Action {
     AnswerClose(bool),
     Restore(Change),
     ChooseFolder,
+    AddProgramFolder,
+    RemoveProgramFolder(PathBuf),
     /// `None` follows the system.
     SetLanguage(Option<Language>),
     SetTheme(Theme),
@@ -104,8 +106,10 @@ pub struct Item {
 
 impl Item {
     fn new(entry: CheckEntry) -> Self {
-        // Major upgrades may cost money, so choosing them is up to the user.
+        // Major upgrades may cost money, and programs in own folders have to be
+        // replaced by hand, so choosing them is up to the user.
         let is_selected = !opens_other_program(entry.source)
+            && entry.source != SourceKind::Folder
             && matches!(entry.status, UpdateStatus::Outdated { major: false, .. });
         Self {
             entry,
@@ -164,6 +168,8 @@ pub struct Model {
     pub settings: Settings,
     pub system_language: Language,
     pub log: Vec<String>,
+    /// Keeps the log beyond this session.
+    pub journal: Option<Journal>,
     pub notice: Option<String>,
     /// The program that has to close before the work can go on.
     pub close_question: Option<String>,
@@ -249,6 +255,16 @@ impl Model {
                         "Nicht alle Quellen waren erreichbar, siehe Protokoll"
                     )
                 });
+                let updates = report
+                    .entries
+                    .iter()
+                    .filter(|entry| matches!(entry.status, UpdateStatus::Outdated { .. }));
+                let updates = updates.count();
+                self.add_log(tr!(
+                    "{} programs checked, {updates} with an update",
+                    "{} Programme geprüft, {updates} mit Update",
+                    report.entries.len()
+                ));
                 self.items = report.entries.into_iter().map(Item::new).collect();
                 self.was_checked = true;
             }
@@ -319,9 +335,34 @@ impl Model {
         }
     }
 
-    fn add_log(&mut self, line: String) {
+    /// Shows the log of earlier sessions and adds to it from now on.
+    pub fn open_journal(&mut self, journal: Journal) {
+        match journal.read() {
+            Ok(lines) => self.log = lines,
+            Err(error) => self.add_log(tr!(
+                "The earlier log is not readable: {error}",
+                "Das frühere Protokoll ist nicht lesbar: {error}"
+            )),
+        }
+        self.journal = Some(journal);
+    }
+
+    fn add_log(&mut self, text: String) {
+        let line = journal::stamped(&text);
+        let result = self
+            .journal
+            .as_ref()
+            .map_or(Ok(()), |journal| journal.write(&line));
         self.log.push(line);
-        let excess = self.log.len().saturating_sub(MAX_LOG_LINES);
+        if let Err(error) = result {
+            // Once is enough, the next line would fail as well.
+            self.journal = None;
+            self.log.push(journal::stamped(&tr!(
+                "The log cannot be saved: {error}",
+                "Das Protokoll lässt sich nicht speichern: {error}"
+            )));
+        }
+        let excess = self.log.len().saturating_sub(journal::MAX_LINES);
         self.log.drain(..excess);
     }
 }
@@ -405,6 +446,32 @@ pub mod tests {
     #[test]
     fn major_upgrades_and_other_programs_are_not_preselected() {
         assert_eq!(selected(&checked_model()), ["VLC", ".NET Runtime"]);
+    }
+
+    #[test]
+    fn the_log_outlives_the_window() {
+        let folder = tempfile::tempdir().unwrap();
+        let journal = || Journal::new(folder.path().join("log.txt"));
+        let mut first = Model::default();
+        first.open_journal(journal());
+        first.apply(Event::Notice("winget failed\nwith details".to_owned()));
+        let mut second = Model::default();
+        second.open_journal(journal());
+        assert_eq!(second.log, first.log);
+        assert!(second.log[0].ends_with("winget failed with details"));
+    }
+
+    #[test]
+    fn a_log_that_cannot_be_saved_is_still_shown() {
+        // A folder is no file that can be written to.
+        let folder = tempfile::tempdir().unwrap();
+        let mut model = Model {
+            journal: Some(Journal::new(folder.path())),
+            ..Model::default()
+        };
+        model.apply(Event::Log("one".to_owned()));
+        model.apply(Event::Log("two".to_owned()));
+        assert_eq!(model.log.len(), 3);
     }
 
     #[test]

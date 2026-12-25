@@ -24,6 +24,8 @@ pub enum SourceKind {
     Gog,
     Ubisoft,
     JetBrainsToolbox,
+    /// Programs without an installation, in folders chosen by the user.
+    Folder,
     /// Parts that other programs need, such as .NET. They come from winget too.
     Component,
     None,
@@ -39,6 +41,7 @@ impl fmt::Display for SourceKind {
             Self::Gog => "GOG".to_owned(),
             Self::Ubisoft => "Ubisoft Connect".to_owned(),
             Self::JetBrainsToolbox => "JetBrains Toolbox".to_owned(),
+            Self::Folder => tr!("Own folders", "Eigene Ordner"),
             Self::Component => tr!("Component", "Komponente"),
             Self::None => tr!("No source", "Ohne Quelle"),
         };

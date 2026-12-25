@@ -5,6 +5,7 @@ use std::os::windows::process::CommandExt;
 use std::process::Command;
 use std::sync::Mutex;
 use std::thread::{self, JoinHandle};
+use std::time::Duration;
 
 use serde::Deserialize;
 use yaumw_windows::packaged;
@@ -15,6 +16,8 @@ use crate::winget::Package;
 
 /// Otherwise a black window would flash up.
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+const PAUSE: Duration = Duration::from_secs(5);
+const MAX_DETAILS: usize = 300;
 
 /// Knows for which apps the store has an update, by their family name.
 pub trait StoreUpdates: Send + Sync {
@@ -27,14 +30,41 @@ pub struct SystemStore;
 
 impl StoreUpdates for SystemStore {
     fn pending(&self) -> Result<Vec<String>, CheckError> {
-        // This only lists updates. It would take another option to apply them.
-        let output = Command::new("store")
-            .args(["updates", "--format", "jsonl"])
-            .creation_flags(CREATE_NO_WINDOW)
-            .output()
-            .map_err(|error| CheckError::Failed(error.to_string()))?;
-        parse(&String::from_utf8_lossy(&output.stdout))
+        ask().or_else(|_| {
+            // The store often needs a moment if it was not running before.
+            thread::sleep(PAUSE);
+            ask()
+        })
     }
+}
+
+fn ask() -> Result<Vec<String>, CheckError> {
+    // This only lists updates. It would take another option to apply them.
+    let output = Command::new("store")
+        .args(["updates", "--format", "jsonl"])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .map_err(|error| CheckError::Failed(error.to_string()))?;
+    let text = String::from_utf8_lossy(&output.stdout);
+    let errors = String::from_utf8_lossy(&output.stderr);
+    parse(&text).map_err(|error| {
+        let details = details(&text).or_else(|| details(&errors));
+        let code = output.status.code().unwrap_or_default();
+        CheckError::Failed(match details {
+            Some(details) => format!("{error} ({code}: {details})"),
+            None => format!("{error} ({code})"),
+        })
+    })
+}
+
+/// The last thing that the store has said. Older versions answer with a text for
+/// people instead of data.
+fn details(text: &str) -> Option<String> {
+    let line = text
+        .lines()
+        .map(str::trim)
+        .rfind(|line| line.contains(char::is_alphanumeric))?;
+    Some(line.chars().take(MAX_DETAILS).collect())
 }
 
 #[derive(Deserialize)]
@@ -57,8 +87,10 @@ fn parse(text: &str) -> Result<Vec<String>, CheckError> {
         }
     }
     Err(CheckError::Failed(tr!(
-        "The store did not finish its search",
-        "Der Store hat seine Suche nicht abgeschlossen"
+        "The store did not finish its search. If this happens again, look for updates in the \
+         Microsoft Store",
+        "Der Store hat seine Suche nicht abgeschlossen. Passiert das wieder, suche im \
+         Microsoft Store selbst nach Updates"
     )))
 }
 
@@ -176,5 +208,22 @@ mod tests {
         ] {
             assert!(parse(text).is_err(), "{text}");
         }
+    }
+
+    #[test]
+    fn answers_for_people_are_passed_on() {
+        let text = "Unknown option: --format
+
+  Usage: store updates
+-----
+";
+        assert_eq!(details(text).as_deref(), Some("Usage: store updates"));
+        assert_eq!(
+            details(
+                " 
+---"
+            ),
+            None
+        );
     }
 }

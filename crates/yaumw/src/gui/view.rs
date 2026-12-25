@@ -45,7 +45,7 @@ pub fn show(ui: &mut Ui, model: &mut Model) -> Vec<Action> {
             Page::Updates | Page::Software => software(ui, model, &mut actions),
             Page::History => history(ui, model, &mut actions),
             Page::Settings => settings(ui, model, &mut actions),
-            Page::Log => log(ui, model),
+            Page::Log => log(ui, model, &mut actions),
         }
     });
     dialogs(ui, model, &mut actions);
@@ -514,6 +514,13 @@ fn change_row(ui: &mut Ui, change: &Change, is_idle: bool) -> bool {
 
 fn settings(ui: &mut Ui, model: &Model, actions: &mut Vec<Action>) {
     title_row(ui, &tr!("Settings", "Einstellungen"), |_| {});
+    // Long lists of folders may not fit into the window.
+    ScrollArea::vertical()
+        .auto_shrink(false)
+        .show(ui, |ui| all_settings(ui, model, actions));
+}
+
+fn all_settings(ui: &mut Ui, model: &Model, actions: &mut Vec<Action>) {
     ui.label(RichText::new(tr!("Folder for downloads", "Ordner für Downloads")).strong());
     ui.label(model.download_folder.display().to_string());
     ui.horizontal(|ui| {
@@ -527,6 +534,8 @@ fn settings(ui: &mut Ui, model: &Model, actions: &mut Vec<Action>) {
             actions.push(Action::Open(model.download_folder.clone().into()));
         }
     });
+    ui.add_space(20.0);
+    program_folders(ui, model, actions);
     ui.add_space(20.0);
     ui.label(RichText::new(tr!("Language", "Sprache")).strong());
     ui.horizontal(|ui| {
@@ -555,6 +564,39 @@ fn settings(ui: &mut Ui, model: &Model, actions: &mut Vec<Action>) {
         if model.has_games_from(service) {
             account(ui, model, service, actions);
         }
+    }
+}
+
+fn program_folders(ui: &mut Ui, model: &Model, actions: &mut Vec<Action>) {
+    let title = tr!(
+        "More folders with programs",
+        "Weitere Ordner mit Programmen"
+    );
+    ui.label(RichText::new(title).strong());
+    ui.label(tr!(
+        "For programs that were never installed, e.g. because you have only unpacked them. YaUMW \
+         expects one folder per program inside of them.",
+        "Für Programme ohne Installation, die du zum Beispiel nur entpackt hast. YaUMW erwartet \
+         darin einen Ordner pro Programm."
+    ));
+    for folder in &model.settings.program_folders {
+        let name = folder.display().to_string();
+        ui.horizontal(|ui| {
+            let button = Button::new(tr!("Remove", "Entfernen"));
+            let response = ui.add_enabled(model.is_idle(), button);
+            response.widget_info(|| {
+                let label = tr!("Remove {name}", "{name} entfernen");
+                egui::WidgetInfo::labeled(egui::Role::Button, true, label)
+            });
+            if response.clicked() {
+                actions.push(Action::RemoveProgramFolder(folder.clone()));
+            }
+            ui.add(Label::new(&name).truncate());
+        });
+    }
+    let add = Button::new(tr!("Add …", "Hinzufügen …"));
+    if ui.add_enabled(model.is_idle(), add).clicked() {
+        actions.push(Action::AddProgramFolder);
     }
 }
 
@@ -601,13 +643,18 @@ fn account(ui: &mut Ui, model: &Model, service: Service, actions: &mut Vec<Actio
     });
 }
 
-fn log(ui: &mut Ui, model: &Model) {
+fn log(ui: &mut Ui, model: &Model, actions: &mut Vec<Action>) {
     title_row(ui, &tr!("Log", "Protokoll"), |ui| {
         if ui
             .add_enabled(!model.log.is_empty(), Button::new(tr!("Copy", "Kopieren")))
             .clicked()
         {
             ui.copy_text(model.log.join("\n"));
+        }
+        if let Some(journal) = &model.journal
+            && ui.button(tr!("Open file", "Datei öffnen")).clicked()
+        {
+            actions.push(Action::Open(journal.file().into()));
         }
     });
     if model.log.is_empty() {

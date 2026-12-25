@@ -136,7 +136,10 @@ impl WingetFiles {
 
 impl FileSource for WingetFiles {
     fn supports(&self, source: SourceKind) -> bool {
-        matches!(source, SourceKind::Winget | SourceKind::Component)
+        matches!(
+            source,
+            SourceKind::Winget | SourceKind::Component | SourceKind::Folder
+        )
     }
 
     fn fetch(
