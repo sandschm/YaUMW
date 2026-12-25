@@ -126,16 +126,7 @@ fn software(ui: &mut Ui, model: &mut Model, actions: &mut Vec<Action>) {
             search.request_focus();
         }
     });
-    if model.activity == Activity::Checking {
-        ui.horizontal(|ui| {
-            ui.spinner();
-            ui.label(tr!(
-                "Checking installed software …",
-                "Installierte Programme werden geprüft …"
-            ));
-        });
-        ui.add_space(6.0);
-    }
+    checking_note(ui, model);
     let groups: Vec<(SourceKind, Vec<usize>)> = GROUPS
         .iter()
         .map(|group| (*group, model.visible(*group)))
@@ -151,6 +142,20 @@ fn software(ui: &mut Ui, model: &mut Model, actions: &mut Vec<Action>) {
         }
         ui.add_space(12.0);
     });
+}
+
+fn checking_note(ui: &mut Ui, model: &Model) {
+    if model.activity != Activity::Checking {
+        return;
+    }
+    ui.horizontal(|ui| {
+        ui.spinner();
+        ui.label(tr!(
+            "Checking installed software …",
+            "Installierte Programme werden geprüft …"
+        ));
+    });
+    ui.add_space(6.0);
 }
 
 fn empty_state(ui: &mut Ui, model: &Model) {
@@ -525,7 +530,10 @@ fn all_settings(ui: &mut Ui, model: &Model, actions: &mut Vec<Action>) {
     ui.label(model.download_folder.display().to_string());
     ui.horizontal(|ui| {
         if ui
-            .add_enabled(model.is_idle(), Button::new(tr!("Change …", "Ändern …")))
+            .add_enabled(
+                !model.is_working(),
+                Button::new(tr!("Change …", "Ändern …")),
+            )
             .clicked()
         {
             actions.push(Action::ChooseFolder);
@@ -583,7 +591,7 @@ fn program_folders(ui: &mut Ui, model: &Model, actions: &mut Vec<Action>) {
         let name = folder.display().to_string();
         ui.horizontal(|ui| {
             let button = Button::new(tr!("Remove", "Entfernen"));
-            let response = ui.add_enabled(model.is_idle(), button);
+            let response = ui.add_enabled(!model.is_working(), button);
             response.widget_info(|| {
                 let label = tr!("Remove {name}", "{name} entfernen");
                 egui::WidgetInfo::labeled(egui::Role::Button, true, label)
@@ -595,9 +603,11 @@ fn program_folders(ui: &mut Ui, model: &Model, actions: &mut Vec<Action>) {
         });
     }
     let add = Button::new(tr!("Add …", "Hinzufügen …"));
-    if ui.add_enabled(model.is_idle(), add).clicked() {
+    if ui.add_enabled(!model.is_working(), add).clicked() {
         actions.push(Action::AddProgramFolder);
     }
+    ui.add_space(4.0);
+    checking_note(ui, model);
 }
 
 /// One of several options. Returns whether it was newly chosen.

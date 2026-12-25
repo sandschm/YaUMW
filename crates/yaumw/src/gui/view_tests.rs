@@ -267,6 +267,30 @@ fn folders_with_programs_are_managed_in_the_settings() {
     );
 }
 
+#[test]
+fn folders_can_be_changed_while_the_last_change_is_checked() {
+    let scene = |activity| {
+        let mut model = checked_model();
+        model.page = Page::Settings;
+        model.settings.program_folders = vec![PathBuf::from("C:\\opt")];
+        model.activity = activity;
+        let mut harness = window(model, Theme::Light);
+        click(&mut harness, "Remove C:\\opt");
+        click(&mut harness, "Add …");
+        let is_explained = harness
+            .query_by_label("Checking installed software …")
+            .is_some();
+        (harness.state().actions.len(), is_explained)
+    };
+    assert_eq!(scene(Activity::Checking), (2, true));
+    let working = Activity::Working {
+        done: 0,
+        total: 1,
+        is_stopping: false,
+    };
+    assert_eq!(scene(working), (0, false));
+}
+
 /// Renders pictures for a look at the design:
 /// `YAUMW_SCREENSHOTS=<folder> cargo test -- --ignored screenshots`
 #[test]

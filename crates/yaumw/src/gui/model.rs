@@ -163,6 +163,8 @@ pub struct Model {
     pub items: Vec<Item>,
     pub activity: Activity,
     pub was_checked: bool,
+    /// The result is out of date, because the settings have changed.
+    pub wants_check: bool,
     pub history: Vec<Change>,
     pub download_folder: PathBuf,
     pub settings: Settings,
@@ -182,6 +184,17 @@ pub struct Model {
 impl Model {
     pub fn is_idle(&self) -> bool {
         self.activity == Activity::Idle
+    }
+
+    /// Updates must not notice that settings change under them. A check may, as
+    /// long as another one follows.
+    pub fn is_working(&self) -> bool {
+        matches!(self.activity, Activity::Working { .. })
+    }
+
+    /// Whether the check that somebody has asked for can start now.
+    pub fn take_wanted_check(&mut self) -> bool {
+        self.is_idle() && std::mem::take(&mut self.wants_check)
     }
 
     /// A sign-in is only of use to those who have games from there.
@@ -446,6 +459,19 @@ pub mod tests {
     #[test]
     fn major_upgrades_and_other_programs_are_not_preselected() {
         assert_eq!(selected(&checked_model()), ["VLC", ".NET Runtime"]);
+    }
+
+    #[test]
+    fn changes_during_a_check_lead_to_another_one() {
+        let mut model = Model {
+            activity: Activity::Checking,
+            wants_check: true,
+            ..Model::default()
+        };
+        assert!(!model.take_wanted_check());
+        model.apply(Event::Idle);
+        assert!(model.take_wanted_check());
+        assert!(!model.take_wanted_check());
     }
 
     #[test]

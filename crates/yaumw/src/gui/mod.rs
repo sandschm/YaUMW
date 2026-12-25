@@ -136,7 +136,7 @@ impl Window {
                 self.change_settings(|settings| {
                     settings.program_folders.retain(|other| *other != folder);
                 });
-                self.perform(Action::Check);
+                self.check_again();
             }
             Action::SetLanguage(language) => self.set_language(language),
             Action::SetTheme(theme) => {
@@ -206,13 +206,25 @@ impl Window {
             return;
         }
         self.change_settings(|settings| settings.program_folders.push(folder));
-        self.perform(Action::Check);
+        self.check_again();
+    }
+
+    /// Waits for the current check, so that changes can follow each other.
+    fn check_again(&mut self) {
+        self.model.wants_check = true;
+        self.start_wanted_check();
+    }
+
+    fn start_wanted_check(&mut self) {
+        if self.model.take_wanted_check() {
+            self.perform(Action::Check);
+        }
     }
 
     /// The first attempt to close waits for the current update.
     fn guard_closing(&mut self, context: &egui::Context) {
         let is_closing = context.input(|input| input.viewport().close_requested());
-        let is_working = matches!(self.model.activity, Activity::Working { .. });
+        let is_working = self.model.is_working();
         if !is_closing || !is_working || self.may_close {
             return;
         }
@@ -235,6 +247,7 @@ impl eframe::App for Window {
         if self.model.is_idle() {
             self.may_close = false;
         }
+        self.start_wanted_check();
         self.guard_closing(context);
     }
 

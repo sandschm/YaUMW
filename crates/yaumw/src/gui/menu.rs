@@ -89,7 +89,11 @@ fn item(ui: &mut Ui, entry: &Entry, is_enabled: bool) -> bool {
 }
 
 fn is_enabled(command: Command, model: &Model) -> bool {
-    model.is_idle() || !matches!(command, Command::Check | Command::ChooseFolder)
+    match command {
+        Command::Check => model.is_idle(),
+        Command::ChooseFolder => !model.is_working(),
+        _ => true,
+    }
 }
 
 fn perform(command: Command, model: &mut Model, actions: &mut Vec<Action>) {
